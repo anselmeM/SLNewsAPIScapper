@@ -270,27 +270,27 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 
 ## Environment variables
 
-| Variable                   | Required          | Default                 | Purpose                                                                                         |
-| -------------------------- | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`             | Yes               | —                       | PostgreSQL connection string (Neon in production)                                               |
-| `API_KEY`                  | Yes in production | —                       | Static bearer key. In production the server fails fast at boot without it or `CLERK_SECRET_KEY` |
-| `PORT`                     | No                | `3000`                  | HTTP port                                                                                       |
-| `NODE_ENV`                 | No                | `development`           | `production` enables JSON logs and production behavior                                          |
-| `LOG_LEVEL`                | No                | `info` (prod) / `debug` | Pino log level                                                                                  |
-| `CORS_ORIGIN`              | No                | `*`                     | Allowed browser origin(s); pin it in production                                                 |
-| `CLERK_SECRET_KEY`         | No                | —                       | Enables Clerk session-JWT auth alongside `API_KEY`                                              |
-| `CLERK_AUTHORIZED_PARTIES` | No                | —                       | Comma-separated `azp` allowlist for Clerk JWTs                                                  |
-| `STATIC_KEY_SCOPES`        | No                | `internal:read,v1:read` | Scopes granted to the static `API_KEY` (narrow in production)                                   |
-| `CLERK_SCOPES`             | No                | `internal:read,v1:read` | Scopes granted to verified Clerk session JWTs (narrow in production)                            |
-| `API_KEY_CACHE_TTL_MS`     | No                | `30000` (30 s)          | Customer-key verification cache TTL; bounds revocation/scope-change lag                         |
-| `TRUST_PROXY_HOPS`         | No                | `1`                     | Reverse-proxy hops trusted for `X-Forwarded-For`                                                |
-| `RATE_LIMIT_MAX`           | No                | `100`                   | Max API requests per window per caller                                                          |
-| `RATE_LIMIT_WINDOW_MS`     | No                | `900000` (15 min)       | Rate-limit window shared by the API and docs limiters                                           |
-| `DOCS_RATE_LIMIT_MAX`      | No                | `300`                   | Max `/docs` + `/v1/docs` requests per window (separate budget)                                  |
-| `VIDEO_SYNC_COOLDOWN_MS`   | No                | `30000` (30 s)          | Cooldown after `POST /api/videos/sync`; `0` disables it                                         |
-| `FRESHNESS_MAX_AGE_MS`     | No                | `7200000` (2 h)         | Ingestion lag above which `/api/stats` marks a feed `stale`                                     |
-| `INGESTION_DEADLINE_MS`    | No                | `2700000` (45 min)      | Wall-clock budget per ingestion cycle; stops starting new work when reached                     |
-| `SCRAPER_USER_AGENT`       | No                | browser-like Chrome UA  | User-Agent override for all scraper HTTP requests                                               |
+| Variable                   | Required          | Default                                                 | Purpose                                                                                         |
+| -------------------------- | ----------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`             | Yes               | —                                                       | PostgreSQL connection string (Neon in production)                                               |
+| `API_KEY`                  | Yes in production | —                                                       | Static bearer key. In production the server fails fast at boot without it or `CLERK_SECRET_KEY` |
+| `PORT`                     | No                | `3000`                                                  | HTTP port                                                                                       |
+| `NODE_ENV`                 | No                | `development`                                           | `production` enables JSON logs and production behavior                                          |
+| `LOG_LEVEL`                | No                | `info` (prod) / `debug`                                 | Pino log level                                                                                  |
+| `CORS_ORIGIN`              | No                | salonedaily + legacy site origins (prod); `*` elsewhere | Allowed browser origin(s); comma-separated, or `*` for any origin                               |
+| `CLERK_SECRET_KEY`         | No                | —                                                       | Enables Clerk session-JWT auth alongside `API_KEY`                                              |
+| `CLERK_AUTHORIZED_PARTIES` | No                | —                                                       | Comma-separated `azp` allowlist for Clerk JWTs                                                  |
+| `STATIC_KEY_SCOPES`        | No                | `internal:read,v1:read`                                 | Scopes granted to the static `API_KEY` (narrow in production)                                   |
+| `CLERK_SCOPES`             | No                | `internal:read,v1:read`                                 | Scopes granted to verified Clerk session JWTs (narrow in production)                            |
+| `API_KEY_CACHE_TTL_MS`     | No                | `30000` (30 s)                                          | Customer-key verification cache TTL; bounds revocation/scope-change lag                         |
+| `TRUST_PROXY_HOPS`         | No                | `1`                                                     | Reverse-proxy hops trusted for `X-Forwarded-For`                                                |
+| `RATE_LIMIT_MAX`           | No                | `100`                                                   | Max API requests per window per caller                                                          |
+| `RATE_LIMIT_WINDOW_MS`     | No                | `900000` (15 min)                                       | Rate-limit window shared by the API and docs limiters                                           |
+| `DOCS_RATE_LIMIT_MAX`      | No                | `300`                                                   | Max `/docs` + `/v1/docs` requests per window (separate budget)                                  |
+| `VIDEO_SYNC_COOLDOWN_MS`   | No                | `30000` (30 s)                                          | Cooldown after `POST /api/videos/sync`; `0` disables it                                         |
+| `FRESHNESS_MAX_AGE_MS`     | No                | `7200000` (2 h)                                         | Ingestion lag above which `/api/stats` marks a feed `stale`                                     |
+| `INGESTION_DEADLINE_MS`    | No                | `2700000` (45 min)                                      | Wall-clock budget per ingestion cycle; stops starting new work when reached                     |
+| `SCRAPER_USER_AGENT`       | No                | browser-like Chrome UA                                  | User-Agent override for all scraper HTTP requests                                               |
 
 ## Deploy to Render
 
@@ -347,7 +347,7 @@ The image runs as a non-root user with `NODE_ENV=production`, and `/docs` resolv
 - **Startup validation.** `src/config/env.ts` validates the environment **before any socket is opened** and exits `1` on hard errors: missing `DATABASE_URL`, invalid `NODE_ENV` (must be `development`/`test`/`production`), invalid `PORT` (integer 1–65535), or production without either `API_KEY` or `CLERK_SECRET_KEY` for the HTTP server. Malformed numeric tunables (`RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `TRUST_PROXY_HOPS`, `API_KEY_CACHE_TTL_MS`, `DOCS_RATE_LIMIT_MAX`, `VIDEO_SYNC_COOLDOWN_MS`, `INGESTION_DEADLINE_MS`, `FRESHNESS_MAX_AGE_MS`) and a production `CORS_ORIGIN` left unset are **warnings** — the built-in defaults are used. The scrape worker (`npm run scrape`) and `--scrape-only` intentionally validate without requiring API credentials because they never serve HTTP. Request-time auth behaviour is unchanged (401/403/503, fail-closed 500 when nothing is configured).
 - **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting connections and drains idle ones, then disconnects Prisma and exits `0`. A 10 s force-exit fallback is `unref()`ed and cleared on the graceful path, duplicate signals are ignored, and a failed Prisma disconnect still exits `0` (logged as an error). The handler is exported as `createShutdownHandler` and unit-tested.
 - **Fatal errors.** `unhandledRejection` and `uncaughtException` are logged (name/message/stack, no request bodies or credentials) and exit `1` instead of leaving a half-alive process that the platform keeps routing traffic to.
-- **CORS.** `CORS_ORIGIN` unset falls back to `*` for backward compatibility, but the startup validation logs **one warning** in production telling the operator to set it. Configure `CORS_ORIGIN` in production.
+- **CORS.** `CORS_ORIGIN` accepts a comma-separated allowlist. Unset, production falls back to `https://salonedaily.sl` and `https://sl-news.vercel.app` (never a wildcard) and logs **one warning** telling the operator to pin the value; development/test fall back to `*`. Set `CORS_ORIGIN` explicitly in production.
 - **Logging.** Production logs are JSON (pino); `pino-pretty` is a **devDependency** used only for local development and is never loaded in production (it is not needed at runtime).
 
 ## Repository hygiene
