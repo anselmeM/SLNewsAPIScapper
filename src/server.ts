@@ -135,26 +135,39 @@ export function createShutdownHandler(options: ShutdownHandlerOptions): (signal:
   };
 }
 
+/** Public site origins allowed when `CORS_ORIGIN` is unset in production. */
+export const DEFAULT_PRODUCTION_ORIGINS = ['https://salonedaily.sl', 'https://sl-news.vercel.app'] as const;
+
+/** Accepts a comma-separated allowlist, as documented in `.env.example`. */
+function parseOriginList(value: string): string | string[] {
+  const parts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 1 ? parts : (parts[0] ?? value);
+}
+
 /**
  * CORS origin resolution + the production warning decision, kept pure so it is
  * testable without loading the app or a logger.
  *
- * The `*` fallback is retained for backward compatibility (the PWA and other
- * browser clients rely on it when CORS_ORIGIN is not configured), but running a
- * public API with a wildcard origin in production deserves one loud warning.
+ * The `*` fallback is retained for non-production use. In production an unset
+ * `CORS_ORIGIN` falls back to the Salone Daily and legacy site origins (never a
+ * wildcard), because running a public API with a wildcard deserves one loud
+ * warning.
  */
 export function resolveCorsOrigin(
   nodeEnv: string | undefined,
   corsOrigin: string | undefined,
-): { origin: string; warning: string | null } {
+): { origin: string | string[]; warning: string | null } {
   const configured = corsOrigin?.trim();
-  if (configured) return { origin: configured, warning: null };
+  if (configured) return { origin: parseOriginList(configured), warning: null };
 
   if (nodeEnv === 'production') {
     return {
-      origin: 'https://sl-news.vercel.app',
+      origin: [...DEFAULT_PRODUCTION_ORIGINS],
       warning:
-        'CORS_ORIGIN is not set: defaulting to https://sl-news.vercel.app instead of a wildcard. Set CORS_ORIGIN to change it.',
+        'CORS_ORIGIN is not set: defaulting to the Salone Daily and legacy site origins instead of a wildcard. Set CORS_ORIGIN to change it.',
     };
   }
   return { origin: '*', warning: null };
@@ -354,7 +367,7 @@ app.use('/v1/public/news', v1Router);
 app.use('/v1/public/videos', v1VideosRouter);
 
 // Versioned business-facing contract: metadata + summary only, for future paying
-// customers. The SLNews app is deliberately pinned to the legacy full-text
+// customers. The Salone Daily app is deliberately pinned to the legacy full-text
 // /api/news route above and must not be switched to /v1 (it needs `paragraphs`).
 app.use('/v1/news', requireAuthentication, requireScopes(SCOPES.V1_READ), v1Router);
 app.use('/v1/videos', requireAuthentication, requireScopes(SCOPES.V1_READ), v1VideosRouter);
