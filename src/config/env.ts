@@ -108,10 +108,10 @@ export function validateRuntimeEnv(
   }
 
   // Keep `resolveCorsOrigin` as the single source of the origin value, but emit
-  // the wildcard warning here so all boot warnings share one log path/format.
+  // the fallback warning here so all boot warnings share one log path/format.
   if (nodeEnv === 'production' && isBlank(env.CORS_ORIGIN)) {
     warnings.push(
-      'CORS_ORIGIN is not set: allowing every browser origin (*) in production. Set CORS_ORIGIN to restrict cross-origin access.',
+      'CORS_ORIGIN is not set: defaulting to the Salone Daily and legacy site origins in production. Set CORS_ORIGIN to change it.',
     );
   }
 

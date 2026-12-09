@@ -69,7 +69,7 @@ function attach(req: Request, auth: AuthContext): void {
 /**
  * Authentication is additive and backward compatible:
  *
- * 1. `Authorization: Bearer <API_KEY>` (what the SLNews app/PWA sends today) is
+ * 1. `Authorization: Bearer <API_KEY>` (what the Salone Daily app/PWA sends today) is
  *    always accepted, timing-safe, with `STATIC_KEY_SCOPES` (default: both).
  * 2. When Clerk is configured, a non-customer-key bearer value is treated as a
  *    Clerk session JWT and verified with Clerk's SDK (`CLERK_SCOPES`, default:

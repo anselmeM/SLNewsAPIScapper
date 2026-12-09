@@ -4,7 +4,7 @@ import swaggerJsdoc from 'swagger-jsdoc';
 
 /**
  * Shared description of the credentials every protected route accepts: the
- * static `API_KEY` bearer token the SLNews app sends today, or — when
+ * static `API_KEY` bearer token the Salone Daily app sends today, or — when
  * `CLERK_SECRET_KEY` is configured — a Clerk session JWT on the same header.
  */
 export const AUTH_DESCRIPTION =

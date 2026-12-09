@@ -20,7 +20,7 @@ export interface PaginationOptions {
   limitRaw?: unknown;
   /**
    * Legacy `/api` behaviour clamps `limit` above 100 instead of rejecting it,
-   * because the SLNews app is pinned to those routes. `/v1` keeps the strict
+   * because the Salone Daily app is pinned to those routes. `/v1` keeps the strict
    * 400 contract.
    */
   clampPageSize: boolean;

@@ -5,7 +5,7 @@ Aggregates articles from Sierra Leone's top news outlets — **The Sierra Leone 
 Two API surfaces are exposed:
 
 - **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date.
-- **`/api/*` — the internal surface.** The legacy routes used by the SLNews app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
+- **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
 
 ## Stack
 
@@ -65,10 +65,10 @@ Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`) need no cr
 
 Two scopes gate the two API surfaces:
 
-| Scope           | Grants                                                                                                                 |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats`                                                             |
-| `internal:read` | The legacy full-text surface used by the SLNews app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats` |
+| Scope           | Grants                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats`                                                                   |
+| `internal:read` | The legacy full-text surface used by the Salone Daily app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats` |
 
 Three kinds of credential are accepted:
 
@@ -139,7 +139,7 @@ Cursors are opaque (a base64url-encoded keyset position) — do not parse, const
 GET /v1/news?page_size=50&cursor=<opaque>   # pass meta.next_cursor from a page-mode or cursor-mode response
 ```
 
-The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned SLNews app: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
+The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned Salone Daily app: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
 
 ### Date filters
 
@@ -205,7 +205,7 @@ Every stored date and body records **why** it has the value it does, so bad publ
 - more than **24 hours in the future** → clamped to `now`, flagged `clamped`;
 - more than **10 years old** → clamped to the 10-year floor, flagged `clamped`.
 
-**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes (used by the pinned SLNews app) **do** include them, because the app needs every article. (Rows created before this change predate the flag — see Known gaps.)
+**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes (used by the pinned Salone Daily app) **do** include them, because the app needs every article. (Rows created before this change predate the flag — see Known gaps.)
 
 **Content provenance.** `contentSource` is `page` (body fetched from the article page), `feed` (body came from the feed payload), or `empty` (no body found); legacy rows may be `null` (unknown) or the older `summary` marker. `contentAttempts` and `lastContentAttemptAt` track failed extraction attempts. Sitemap ingestion no longer fabricates a body from the summary — a page with no extractable paragraphs is stored as `paragraphs: []` with `contentSource: 'empty'`, and a non-empty body is never overwritten.
 
@@ -353,7 +353,7 @@ The image runs as a non-root user with `NODE_ENV=production`, and `/docs` resolv
 ## Repository hygiene
 
 - **License:** MIT — see [LICENSE](LICENSE).
-- **Line endings:** `.gitattributes` sets `* text=auto` so text files are normalized to LF in the repository (checkouts still honour `core.autocrlf` on Windows). Binary assets (images, fonts) are marked `binary`, and `*.patch` is `-text` so the SLNews app patch stays byte-for-byte.
+- **Line endings:** `.gitattributes` sets `* text=auto` so text files are normalized to LF in the repository (checkouts still honour `core.autocrlf` on Windows). Binary assets (images, fonts) are marked `binary`, and `*.patch` is `-text` so the Salone Daily app patch stays byte-for-byte.
 - **Local formatting:** `.prettierrc` uses `endOfLine: auto`, so the CRLF working tree on Windows does not break `npm run lint`.
 
 ## CI

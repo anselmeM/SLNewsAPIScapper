@@ -2,7 +2,7 @@
  * Team and league tags for the follow digest.
  *
  * A reader can follow a competition (`league:spl`) or a team (`team:leone-stars`)
- * in the app, which subscribes them to `slnews_<follow id>`. For an alert to
+ * in the app, which subscribes them to `salonedaily_<follow id>`. For an alert to
  * reach them, the API has to say which of those subjects a story is about — the
  * scraped feeds do not carry that metadata.
  *
