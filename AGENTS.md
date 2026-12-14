@@ -46,7 +46,7 @@ Standard push flow: `bash "C:\Users\amotc\.agents\skills\git-pushing\scripts\sma
 ## Repository map
 
 - `src/index.ts` / `src/server.ts` — Express app: auth (`requireAuthentication` +
-  `requireScopes`: static key, Clerk JWT, or DB customer key; scope-guarded),
+  `requireScopes`: static key, Better Auth JWT, or DB customer key; scope-guarded),
   per-credential/IP API rate limiter (health, readiness **and** docs paths
   exempt) plus a separate docs-UI limiter (`DOCS_RATE_LIMIT_MAX`); CORS from
   `resolveCorsOrigin` (the unset-production wildcard warning is emitted once by
@@ -56,13 +56,13 @@ Standard push flow: `bash "C:\Users\amotc\.agents\skills\git-pushing\scripts\sma
   duplicate signals ignored) and fatal `unhandledRejection`/`uncaughtException`
   handlers. Boot-time env validation (`assertRuntimeEnv`) runs before `listen()`.
   Production logs are JSON; `pino-pretty` is dev-only.
-- `src/auth/` — `requireAuthentication.ts` (static `API_KEY`, optional Clerk
+- `src/auth/` — `requireAuthentication.ts` (static `API_KEY`, optional Better Auth
   session JWT, and `slk_`-prefixed DB customer keys; fails closed with 500 when
-  neither static key nor Clerk is configured), `authorize.ts` (scope guard:
+  neither static key nor `BETTER_AUTH_URL` is configured), `authorize.ts` (scope guard:
   `v1:read` on `/v1/*`, `internal:read` on the legacy `/api/*` surface; 403
   names the missing scope in `required_scope`), `apiKeys.ts` (SHA-256 hashing,
-  cached verification, per-UTC-day usage metering), `clerk.ts` (JWT verification
-  / `CLERK_AUTHORIZED_PARTIES` checks).
+  cached verification, per-UTC-day usage metering), `betterAuth.ts` (Better Auth
+  JWT verification via remote JWKS, issuer/audience checks).
 - `src/scripts/api-keys.ts` — customer API key admin via
   `npm run keys:create -- --name "<customer>" --scopes v1:read [--expires-at ISO]`,
   `npm run keys:list`, `npm run keys:revoke -- --id <n>`; needs `DATABASE_URL`,
@@ -102,7 +102,7 @@ Standard push flow: `bash "C:\Users\amotc\.agents\skills\git-pushing\scripts\sma
 - `src/config/` — sources, video sources, Swagger (`swagger.ts` falls back to
   `dist/routes/*.js` so `/docs` works in the Docker image), and `env.ts`
   (fail-fast boot validation: missing `DATABASE_URL`, invalid `NODE_ENV`/`PORT`,
-  and production without `API_KEY`/Clerk are errors; malformed numeric tunables
+  and production without `API_KEY`/`BETTER_AUTH_URL` are errors; malformed numeric tunables
   and an unset production `CORS_ORIGIN` warn; the scrape worker and
   `--scrape-only` validate without requiring API credentials).
 - `prisma/schema.prisma` — `Article`/`Video`/`ApiKey`/`ApiKeyUsage` models on
