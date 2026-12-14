@@ -22,12 +22,14 @@ services:
         sync: false
       - key: API_KEY
         sync: false
+      # Public origins are not secrets, so they belong in the Blueprint: Render
+      # applies changed `value` entries on Blueprint sync (sync:false is only
+      # prompted when the service is first created). Keep both origins until
+      # salonedaily.sl is registered and the live app is cut over.
       - key: CORS_ORIGIN
-        sync: false
+        value: https://salonedaily.sl,https://sl-news.vercel.app
       - key: BETTER_AUTH_URL
-        sync: false
-      - key: BETTER_AUTH_JWKS_URL
-        sync: false
+        value: https://sl-news.vercel.app
 
   - type: cron
     name: sl-news-scraper
