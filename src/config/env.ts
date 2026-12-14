@@ -18,7 +18,7 @@ export interface EnvValidationResult {
 
 export interface RuntimeEnvValidationOptions {
   /**
-   * Whether production must have a usable credential source (API_KEY or Clerk).
+   * Whether production must have a usable credential source (API_KEY or Better Auth).
    * The scrape-only worker never serves HTTP, so it passes `false`.
    */
   requireApiCredentials?: boolean;
@@ -84,9 +84,9 @@ export function validateRuntimeEnv(
   // Only an explicit production deployment fails fast on missing credentials:
   // other environments may legitimately run without auth (health checks, local
   // poking), and the request-time auth middleware already fails closed with 500.
-  if (nodeEnv === 'production' && requireApiCredentials && isBlank(env.API_KEY) && isBlank(env.CLERK_SECRET_KEY)) {
+  if (nodeEnv === 'production' && requireApiCredentials && isBlank(env.API_KEY) && isBlank(env.BETTER_AUTH_URL)) {
     errors.push(
-      'API_KEY or CLERK_SECRET_KEY is required in production: every data route would fail closed with 500 on every request.',
+      'API_KEY or BETTER_AUTH_URL is required in production: every data route would fail closed with 500 on every request.',
     );
   }
 

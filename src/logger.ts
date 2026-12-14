@@ -10,8 +10,8 @@ const isTest = process.env.NODE_ENV === 'test';
  * Credential-bearing request headers that must never reach the logs.
  *
  * pino-http serialises the incoming request (headers included) on every request,
- * so without redaction an `Authorization: Bearer <API_KEY>` header — or a Clerk
- * session JWT / session cookie — would land in the log stream, and therefore in
+ * so without redaction an `Authorization: Bearer <API_KEY>` header — or a Better
+ * Auth JWT / session cookie — would land in the log stream, and therefore in
  * the hosting provider's log retention. The list is exported so a unit test can
  * build a pino instance with the same configuration and prove the token never
  * appears, rather than trusting the option by inspection.

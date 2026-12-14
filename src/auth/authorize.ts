@@ -5,11 +5,11 @@ import type { NextFunction, Request, Response } from 'express';
  *
  * `requireAuthentication` attaches the credential identity/scopes to
  * `req.auth`; `requireScopes(...)` then gates each route mount. Keeping the two
- * concerns separate means the credential type (static key, Clerk JWT, DB key)
+ * concerns separate means the credential type (static key, Better Auth JWT, DB key)
  * never leaks into route handlers.
  */
 
-export type AuthScheme = 'static' | 'clerk' | 'api-key';
+export type AuthScheme = 'static' | 'better-auth' | 'api-key';
 
 export interface AuthContext {
   scheme: AuthScheme;
