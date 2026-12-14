@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import compression from 'compression';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import swaggerUi from 'swagger-ui-express';
-import pinoHttp from 'pino-http';
+import { pinoHttp } from 'pino-http';
 import newsRouter from './routes/news.js';
 import v1Router from './routes/v1.js';
 import videosRouter from './routes/videos.js';
@@ -351,9 +351,9 @@ app.get('/api/ready', async (_req, res) => {
 
 // Scope enforcement after authentication: the legacy `/api` surface (the
 // pinned app's full-text path) needs `internal:read`; the sellable `/v1`
-// contracts need `v1:read`. Static/Clerk credentials default to both scopes so
-// existing clients are unchanged; DB-backed customer keys get exactly the
-// scopes on their row.
+// contracts need `v1:read`. Static and Better Auth credentials default to both
+// scopes so existing clients are unchanged; DB-backed customer keys get exactly
+// the scopes on their row.
 app.use('/api/news', requireAuthentication, requireScopes(SCOPES.INTERNAL_READ), newsRouter);
 app.use('/api/videos', requireAuthentication, requireScopes(SCOPES.INTERNAL_READ), videosRouter);
 app.use('/api/stats', requireAuthentication, requireScopes(SCOPES.INTERNAL_READ), statsRouter);

@@ -37,23 +37,25 @@ describe('validateRuntimeEnv', () => {
     }
   });
 
-  it('errors when production has neither API_KEY nor CLERK_SECRET_KEY', () => {
-    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined }));
+  it('errors when production has neither API_KEY nor BETTER_AUTH_URL', () => {
+    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined }));
 
-    expect(result.errors).toEqual([expect.stringContaining('API_KEY or CLERK_SECRET_KEY')]);
+    expect(result.errors).toEqual([expect.stringContaining('API_KEY or BETTER_AUTH_URL')]);
     expect(result.warnings).toEqual([]);
   });
 
   it('does not require credentials when requireApiCredentials is false (scrape worker)', () => {
-    const env = validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined });
+    const env = validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined });
 
     const result = validateRuntimeEnv(env, { requireApiCredentials: false });
 
     expect(result.errors).toEqual([]);
   });
 
-  it('accepts a Clerk secret key as the production credential source', () => {
-    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: 'sk_test_clerk' }));
+  it('accepts a Better Auth URL as the production credential source', () => {
+    const result = validateRuntimeEnv(
+      validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: 'https://auth.example.com' }),
+    );
 
     expect(result.errors).toEqual([]);
   });
@@ -225,7 +227,7 @@ describe('assertRuntimeEnv', () => {
     const exit = vi.fn();
 
     const result = assertRuntimeEnv({
-      env: validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined }),
+      env: validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined }),
       logger,
       exit,
       requireApiCredentials: false,

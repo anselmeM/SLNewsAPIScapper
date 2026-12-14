@@ -24,9 +24,9 @@ services:
         sync: false
       - key: CORS_ORIGIN
         sync: false
-      - key: CLERK_SECRET_KEY
+      - key: BETTER_AUTH_URL
         sync: false
-      - key: CLERK_AUTHORIZED_PARTIES
+      - key: BETTER_AUTH_JWKS_URL
         sync: false
 
   - type: cron
