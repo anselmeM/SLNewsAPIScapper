@@ -4,11 +4,11 @@ import swaggerJsdoc from 'swagger-jsdoc';
 
 /**
  * Shared description of the credentials every protected route accepts: the
- * static `API_KEY` bearer token the SLNews app sends today, or — when
- * `CLERK_SECRET_KEY` is configured — a Clerk session JWT on the same header.
+ * static `API_KEY` bearer token the Salone Daily app sends today, or — when
+ * `BETTER_AUTH_URL` is configured — a Better Auth JWT on the same header.
  */
 export const AUTH_DESCRIPTION =
-  'Static API key (API_KEY), or a Clerk session JWT when CLERK_SECRET_KEY is configured — either as `Authorization: Bearer <token>`.';
+  'Static API key (API_KEY), or a Better Auth JWT when BETTER_AUTH_URL is configured — either as `Authorization: Bearer <token>`.';
 
 /**
  * Where swagger-jsdoc should read operation JSDoc from.

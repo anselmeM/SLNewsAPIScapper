@@ -237,16 +237,16 @@ describe('installProcessHandlers', () => {
 });
 
 describe('resolveCorsOrigin', () => {
-  it('falls back to the site origin and warns when CORS_ORIGIN is unset in production', () => {
+  it('falls back to the site origins and warns when CORS_ORIGIN is unset in production', () => {
     expect(resolveCorsOrigin('production', undefined)).toEqual({
-      origin: 'https://sl-news.vercel.app',
+      origin: ['https://salonedaily.sl', 'https://sl-news.vercel.app'],
       warning: expect.stringContaining('CORS_ORIGIN'),
     });
   });
 
   it('treats a blank CORS_ORIGIN as unset', () => {
     expect(resolveCorsOrigin('production', '   ')).toEqual({
-      origin: 'https://sl-news.vercel.app',
+      origin: ['https://salonedaily.sl', 'https://sl-news.vercel.app'],
       warning: expect.stringContaining('CORS_ORIGIN'),
     });
   });
@@ -259,6 +259,13 @@ describe('resolveCorsOrigin', () => {
   it('uses a configured origin without warning', () => {
     expect(resolveCorsOrigin('production', 'https://pwa.example.com')).toEqual({
       origin: 'https://pwa.example.com',
+      warning: null,
+    });
+  });
+
+  it('splits a comma-separated CORS_ORIGIN into an allowlist', () => {
+    expect(resolveCorsOrigin('production', 'https://a.example.com, https://b.example.com')).toEqual({
+      origin: ['https://a.example.com', 'https://b.example.com'],
       warning: null,
     });
   });

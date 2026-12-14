@@ -31,15 +31,13 @@ vi.mock('../db.js', () => ({
 
 const TEST_API_KEY = 'test-key-123';
 const originalApiKey = process.env.API_KEY;
-const originalClerkSecretKey = process.env.CLERK_SECRET_KEY;
-const originalClerkAuthorizedParties = process.env.CLERK_AUTHORIZED_PARTIES;
+const originalBetterAuthUrl = process.env.BETTER_AUTH_URL;
 const originalNodeEnv = process.env.NODE_ENV;
 
 process.env.API_KEY = TEST_API_KEY;
 process.env.NODE_ENV = 'test';
 // Keep the auth middleware deterministic regardless of the developer's shell.
-delete process.env.CLERK_SECRET_KEY;
-delete process.env.CLERK_AUTHORIZED_PARTIES;
+delete process.env.BETTER_AUTH_URL;
 
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
@@ -57,8 +55,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreEnv('API_KEY', originalApiKey);
-  restoreEnv('CLERK_SECRET_KEY', originalClerkSecretKey);
-  restoreEnv('CLERK_AUTHORIZED_PARTIES', originalClerkAuthorizedParties);
+  restoreEnv('BETTER_AUTH_URL', originalBetterAuthUrl);
   restoreEnv('NODE_ENV', originalNodeEnv);
 });
 

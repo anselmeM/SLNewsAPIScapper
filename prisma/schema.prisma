@@ -75,7 +75,7 @@ model Video {
 // Only the SHA-256 hash of a key is stored: the raw `slk_...` value is shown
 // once at creation time (see scripts/api-keys.ts) and can never be recovered.
 // `scopes` holds the granted scopes (`v1:read`, `internal:read`); the static
-// API_KEY and Clerk session JWTs get their scopes from env instead.
+// API_KEY and Better Auth session JWTs get their scopes from env instead.
 model ApiKey {
   id         Int           @id @default(autoincrement())
   name       String

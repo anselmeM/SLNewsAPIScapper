@@ -22,9 +22,9 @@ const describeIf = hasDatabase ? describe : describe.skip;
 // static key can exercise both API surfaces.
 process.env.NODE_ENV = 'test';
 process.env.API_KEY ??= 'integration-test-key';
-delete process.env.CLERK_SECRET_KEY;
+delete process.env.BETTER_AUTH_URL;
 delete process.env.STATIC_KEY_SCOPES;
-delete process.env.CLERK_SCOPES;
+delete process.env.BETTER_AUTH_SCOPES;
 
 const API_KEY = process.env.API_KEY;
 const AUTH = { Authorization: `Bearer ${API_KEY}` };

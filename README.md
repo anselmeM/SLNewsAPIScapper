@@ -5,7 +5,7 @@ Aggregates articles from Sierra Leone's top news outlets — **The Sierra Leone 
 Two API surfaces are exposed:
 
 - **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date.
-- **`/api/*` — the internal surface.** The legacy routes used by the SLNews app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
+- **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
 
 ## Stack
 
@@ -37,10 +37,10 @@ The API listens on `PORT` (default `3000`). For a throwaway local database you c
 Every `/api/*` and `/v1/*` data route requires an API credential in the `Authorization` header:
 
 ```http
-Authorization: Bearer <API_KEY | Clerk session JWT | slk_... customer key>
+Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 ```
 
-Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor Clerk is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
+Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
 | Method | Endpoint           | Auth                     | Description                                                                                                                    |
 | ------ | ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -65,25 +65,25 @@ Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`) need no cr
 
 Two scopes gate the two API surfaces:
 
-| Scope           | Grants                                                                                                                 |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats`                                                             |
-| `internal:read` | The legacy full-text surface used by the SLNews app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats` |
+| Scope           | Grants                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats`                                                                   |
+| `internal:read` | The legacy full-text surface used by the Salone Daily app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats` |
 
 Three kinds of credential are accepted:
 
 - **Static `API_KEY`** — `Authorization: Bearer <API_KEY>`. Gets `STATIC_KEY_SCOPES` (default `internal:read,v1:read`, preserving the pre-scopes behaviour).
-- **Clerk session JWT** — when `CLERK_SECRET_KEY` is set. Gets `CLERK_SCOPES` (default `internal:read,v1:read`).
+- **Better Auth session JWT** — when `BETTER_AUTH_URL` is set. Better Auth signs short-lived JWTs; the server fetches JWKS from `${BETTER_AUTH_URL}/api/auth/jwks` (override with `BETTER_AUTH_JWKS_URL`) and verifies issuer/audience/base URL plus signature/expiry. Gets `BETTER_AUTH_SCOPES` (default `internal:read,v1:read`).
 - **Customer API keys** — DB-backed per-customer credentials with a `slk_` prefix. They get exactly the scopes stored on their row; the prefix routes verification to the database, so only these tokens cause a DB lookup.
 
 In production, narrow the legacy credentials instead of leaving blanket access: e.g. a static key limited to the app's internal path and customers limited to `v1:read`:
 
 ```bash
 STATIC_KEY_SCOPES=internal:read   # the pinned app still reads /api/news full text
-CLERK_SCOPES=v1:read              # signed-in customers can only read the sellable surface
+BETTER_AUTH_SCOPES=v1:read        # signed-in customers can only read the sellable surface
 ```
 
-Unknown scope names in `STATIC_KEY_SCOPES`/`CLERK_SCOPES` are ineffective (they never match a route's required scope).
+Unknown scope names in `STATIC_KEY_SCOPES`/`BETTER_AUTH_SCOPES` are ineffective (they never match a route's required scope).
 
 **Customer key administration** (needs `DATABASE_URL`; run locally or as a one-off Render job/shell):
 
@@ -139,7 +139,7 @@ Cursors are opaque (a base64url-encoded keyset position) — do not parse, const
 GET /v1/news?page_size=50&cursor=<opaque>   # pass meta.next_cursor from a page-mode or cursor-mode response
 ```
 
-The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned SLNews app: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
+The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned Salone Daily app: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
 
 ### Date filters
 
@@ -205,7 +205,7 @@ Every stored date and body records **why** it has the value it does, so bad publ
 - more than **24 hours in the future** → clamped to `now`, flagged `clamped`;
 - more than **10 years old** → clamped to the 10-year floor, flagged `clamped`.
 
-**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes (used by the pinned SLNews app) **do** include them, because the app needs every article. (Rows created before this change predate the flag — see Known gaps.)
+**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes (used by the pinned Salone Daily app) **do** include them, because the app needs every article. (Rows created before this change predate the flag — see Known gaps.)
 
 **Content provenance.** `contentSource` is `page` (body fetched from the article page), `feed` (body came from the feed payload), or `empty` (no body found); legacy rows may be `null` (unknown) or the older `summary` marker. `contentAttempts` and `lastContentAttemptAt` track failed extraction attempts. Sitemap ingestion no longer fabricates a body from the summary — a page with no extractable paragraphs is stored as `paragraphs: []` with `contentSource: 'empty'`, and a non-empty body is never overwritten.
 
@@ -270,27 +270,27 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 
 ## Environment variables
 
-| Variable                   | Required          | Default                 | Purpose                                                                                         |
-| -------------------------- | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`             | Yes               | —                       | PostgreSQL connection string (Neon in production)                                               |
-| `API_KEY`                  | Yes in production | —                       | Static bearer key. In production the server fails fast at boot without it or `CLERK_SECRET_KEY` |
-| `PORT`                     | No                | `3000`                  | HTTP port                                                                                       |
-| `NODE_ENV`                 | No                | `development`           | `production` enables JSON logs and production behavior                                          |
-| `LOG_LEVEL`                | No                | `info` (prod) / `debug` | Pino log level                                                                                  |
-| `CORS_ORIGIN`              | No                | `*`                     | Allowed browser origin(s); pin it in production                                                 |
-| `CLERK_SECRET_KEY`         | No                | —                       | Enables Clerk session-JWT auth alongside `API_KEY`                                              |
-| `CLERK_AUTHORIZED_PARTIES` | No                | —                       | Comma-separated `azp` allowlist for Clerk JWTs                                                  |
-| `STATIC_KEY_SCOPES`        | No                | `internal:read,v1:read` | Scopes granted to the static `API_KEY` (narrow in production)                                   |
-| `CLERK_SCOPES`             | No                | `internal:read,v1:read` | Scopes granted to verified Clerk session JWTs (narrow in production)                            |
-| `API_KEY_CACHE_TTL_MS`     | No                | `30000` (30 s)          | Customer-key verification cache TTL; bounds revocation/scope-change lag                         |
-| `TRUST_PROXY_HOPS`         | No                | `1`                     | Reverse-proxy hops trusted for `X-Forwarded-For`                                                |
-| `RATE_LIMIT_MAX`           | No                | `100`                   | Max API requests per window per caller                                                          |
-| `RATE_LIMIT_WINDOW_MS`     | No                | `900000` (15 min)       | Rate-limit window shared by the API and docs limiters                                           |
-| `DOCS_RATE_LIMIT_MAX`      | No                | `300`                   | Max `/docs` + `/v1/docs` requests per window (separate budget)                                  |
-| `VIDEO_SYNC_COOLDOWN_MS`   | No                | `30000` (30 s)          | Cooldown after `POST /api/videos/sync`; `0` disables it                                         |
-| `FRESHNESS_MAX_AGE_MS`     | No                | `7200000` (2 h)         | Ingestion lag above which `/api/stats` marks a feed `stale`                                     |
-| `INGESTION_DEADLINE_MS`    | No                | `2700000` (45 min)      | Wall-clock budget per ingestion cycle; stops starting new work when reached                     |
-| `SCRAPER_USER_AGENT`       | No                | browser-like Chrome UA  | User-Agent override for all scraper HTTP requests                                               |
+| Variable                 | Required                                         | Default                                                 | Purpose                                                                                        |
+| ------------------------ | ------------------------------------------------ | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`           | Yes                                              | —                                                       | PostgreSQL connection string (Neon in production)                                              |
+| `API_KEY`                | One of `API_KEY`/`BETTER_AUTH_URL` in production | —                                                       | Static bearer key. In production the server fails fast at boot without it or `BETTER_AUTH_URL` |
+| `PORT`                   | No                                               | `3000`                                                  | HTTP port                                                                                      |
+| `NODE_ENV`               | No                                               | `development`                                           | `production` enables JSON logs and production behavior                                         |
+| `LOG_LEVEL`              | No                                               | `info` (prod) / `debug`                                 | Pino log level                                                                                 |
+| `CORS_ORIGIN`            | No                                               | salonedaily + legacy site origins (prod); `*` elsewhere | Allowed browser origin(s); comma-separated, or `*` for any origin                              |
+| `BETTER_AUTH_URL`        | One of `API_KEY`/`BETTER_AUTH_URL` in production | —                                                       | Better Auth base URL; enables session-JWT auth alongside `API_KEY` and is the issuer/audience  |
+| `BETTER_AUTH_JWKS_URL`   | No                                               | `${BETTER_AUTH_URL}/api/auth/jwks`                      | Optional JWKS endpoint override for Better Auth session JWTs                                   |
+| `STATIC_KEY_SCOPES`      | No                                               | `internal:read,v1:read`                                 | Scopes granted to the static `API_KEY` (narrow in production)                                  |
+| `BETTER_AUTH_SCOPES`     | No                                               | `internal:read,v1:read`                                 | Scopes granted to verified Better Auth session JWTs (narrow in production)                     |
+| `API_KEY_CACHE_TTL_MS`   | No                                               | `30000` (30 s)                                          | Customer-key verification cache TTL; bounds revocation/scope-change lag                        |
+| `TRUST_PROXY_HOPS`       | No                                               | `1`                                                     | Reverse-proxy hops trusted for `X-Forwarded-For`                                               |
+| `RATE_LIMIT_MAX`         | No                                               | `100`                                                   | Max API requests per window per caller                                                         |
+| `RATE_LIMIT_WINDOW_MS`   | No                                               | `900000` (15 min)                                       | Rate-limit window shared by the API and docs limiters                                          |
+| `DOCS_RATE_LIMIT_MAX`    | No                                               | `300`                                                   | Max `/docs` + `/v1/docs` requests per window (separate budget)                                 |
+| `VIDEO_SYNC_COOLDOWN_MS` | No                                               | `30000` (30 s)                                          | Cooldown after `POST /api/videos/sync`; `0` disables it                                        |
+| `FRESHNESS_MAX_AGE_MS`   | No                                               | `7200000` (2 h)                                         | Ingestion lag above which `/api/stats` marks a feed `stale`                                    |
+| `INGESTION_DEADLINE_MS`  | No                                               | `2700000` (45 min)                                      | Wall-clock budget per ingestion cycle; stops starting new work when reached                    |
+| `SCRAPER_USER_AGENT`     | No                                               | browser-like Chrome UA                                  | User-Agent override for all scraper HTTP requests                                              |
 
 ## Deploy to Render
 
@@ -304,7 +304,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 Setup:
 
 1. Click the button above, or on Render choose **New → Blueprint** and connect this repo.
-2. Provide `DATABASE_URL` and `API_KEY` when prompted (plus optional `CORS_ORIGIN`, `CLERK_SECRET_KEY`, `CLERK_AUTHORIZED_PARTIES`, `STATIC_KEY_SCOPES`, `CLERK_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`). **`API_KEY` is required in production**: the server now fails fast at boot if neither `API_KEY` nor `CLERK_SECRET_KEY` is set (it no longer starts up and serves 500s on every data route). The scrape worker still runs without API credentials.
+2. Provide `DATABASE_URL` and `API_KEY` when prompted. The Blueprint sets the public `CORS_ORIGIN` (`https://salonedaily.sl,https://sl-news.vercel.app`) and `BETTER_AUTH_URL` (`https://sl-news.vercel.app` until the custom domain is live); keep them in sync with the Vercel origin when D2 resolves. Optional values: `BETTER_AUTH_JWKS_URL` (JWKS override), `STATIC_KEY_SCOPES`, `BETTER_AUTH_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`. **Production needs at least one of `API_KEY` or `BETTER_AUTH_URL`**: the server fails fast at boot without either, and serves 401 instead of 500 when a credential is missing or invalid. The scrape worker still runs without API credentials.
 3. **The cron service needs a paid plan.** Render does not offer free cron jobs; the blueprint uses `plan: starter` (smallest paid plan). The web service can stay on the free plan, which spins down after inactivity.
 4. Deploy. The web build applies committed migrations with `prisma migrate deploy` before compiling.
 
@@ -329,7 +329,7 @@ If you run `db:baseline` against a database on which the baseline SQL was never 
 
 - The `20261021120000_api_keys` migration creates `ApiKey` and `ApiKeyUsage`. The web build applies it with `prisma migrate deploy` like any other migration (an existing database still needs its one-time baseline first).
 - Run the admin CLI with `DATABASE_URL` pointing at the production database (locally or in a one-off Render shell/job): `npm run keys:create -- --name "Acme News" --scopes v1:read`, then `npm run keys:list` / `npm run keys:revoke -- --id <n>`.
-- Static `API_KEY` and Clerk behaviour is unchanged by this migration. A **DB-keys-only** deployment is not supported: the server requires at least one of `API_KEY` / `CLERK_SECRET_KEY` and now fails fast at boot without them.
+- Static `API_KEY`, Better Auth session JWT and customer-key behaviour are unchanged by this migration. A **DB-keys-only** deployment is not supported: the server requires at least one of `API_KEY` / `BETTER_AUTH_URL` and fails fast at boot without them.
 
 ### Docker (optional)
 
@@ -344,16 +344,16 @@ The image runs as a non-root user with `NODE_ENV=production`, and `/docs` resolv
 
 ## Operations
 
-- **Startup validation.** `src/config/env.ts` validates the environment **before any socket is opened** and exits `1` on hard errors: missing `DATABASE_URL`, invalid `NODE_ENV` (must be `development`/`test`/`production`), invalid `PORT` (integer 1–65535), or production without either `API_KEY` or `CLERK_SECRET_KEY` for the HTTP server. Malformed numeric tunables (`RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `TRUST_PROXY_HOPS`, `API_KEY_CACHE_TTL_MS`, `DOCS_RATE_LIMIT_MAX`, `VIDEO_SYNC_COOLDOWN_MS`, `INGESTION_DEADLINE_MS`, `FRESHNESS_MAX_AGE_MS`) and a production `CORS_ORIGIN` left unset are **warnings** — the built-in defaults are used. The scrape worker (`npm run scrape`) and `--scrape-only` intentionally validate without requiring API credentials because they never serve HTTP. Request-time auth behaviour is unchanged (401/403/503, fail-closed 500 when nothing is configured).
+- **Startup validation.** `src/config/env.ts` validates the environment **before any socket is opened** and exits `1` on hard errors: missing `DATABASE_URL`, invalid `NODE_ENV` (must be `development`/`test`/`production`), invalid `PORT` (integer 1–65535), or production without either `API_KEY` or `BETTER_AUTH_URL` for the HTTP server. Malformed numeric tunables (`RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `TRUST_PROXY_HOPS`, `API_KEY_CACHE_TTL_MS`, `DOCS_RATE_LIMIT_MAX`, `VIDEO_SYNC_COOLDOWN_MS`, `INGESTION_DEADLINE_MS`, `FRESHNESS_MAX_AGE_MS`) and a production `CORS_ORIGIN` left unset are **warnings** — the built-in defaults are used. The scrape worker (`npm run scrape`) and `--scrape-only` intentionally validate without requiring API credentials because they never serve HTTP. Request-time auth fails closed (401 invalid credential, 403 scope, 503 verification unavailable, 500 when no credential source is configured).
 - **Graceful shutdown.** On `SIGTERM`/`SIGINT` the server stops accepting connections and drains idle ones, then disconnects Prisma and exits `0`. A 10 s force-exit fallback is `unref()`ed and cleared on the graceful path, duplicate signals are ignored, and a failed Prisma disconnect still exits `0` (logged as an error). The handler is exported as `createShutdownHandler` and unit-tested.
 - **Fatal errors.** `unhandledRejection` and `uncaughtException` are logged (name/message/stack, no request bodies or credentials) and exit `1` instead of leaving a half-alive process that the platform keeps routing traffic to.
-- **CORS.** `CORS_ORIGIN` unset falls back to `*` for backward compatibility, but the startup validation logs **one warning** in production telling the operator to set it. Configure `CORS_ORIGIN` in production.
+- **CORS.** `CORS_ORIGIN` accepts a comma-separated allowlist. Unset, production falls back to `https://salonedaily.sl` and `https://sl-news.vercel.app` (never a wildcard) and logs **one warning** telling the operator to pin the value; development/test fall back to `*`. Set `CORS_ORIGIN` explicitly in production.
 - **Logging.** Production logs are JSON (pino); `pino-pretty` is a **devDependency** used only for local development and is never loaded in production (it is not needed at runtime).
 
 ## Repository hygiene
 
 - **License:** MIT — see [LICENSE](LICENSE).
-- **Line endings:** `.gitattributes` sets `* text=auto` so text files are normalized to LF in the repository (checkouts still honour `core.autocrlf` on Windows). Binary assets (images, fonts) are marked `binary`, and `*.patch` is `-text` so the SLNews app patch stays byte-for-byte.
+- **Line endings:** `.gitattributes` sets `* text=auto` so text files are normalized to LF in the repository (checkouts still honour `core.autocrlf` on Windows). Binary assets (images, fonts) are marked `binary`, and `*.patch` is `-text` so the Salone Daily app patch stays byte-for-byte.
 - **Local formatting:** `.prettierrc` uses `endOfLine: auto`, so the CRLF working tree on Windows does not break `npm run lint`.
 
 ## CI
