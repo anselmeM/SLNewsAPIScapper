@@ -4,7 +4,12 @@ import type { Express } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { prisma } from '../db.js';
 import logger from '../logger.js';
-import { betterAuthJwksUrl, describeVerificationFailure, verifySessionToken } from '../auth/betterAuth.js';
+import {
+  betterAuthJwksUrl,
+  DEFAULT_PRODUCTION_BETTER_AUTH_URL,
+  describeVerificationFailure,
+  verifySessionToken,
+} from '../auth/betterAuth.js';
 
 vi.mock('../db.js', () => ({
   prisma: {
@@ -360,6 +365,21 @@ describe('verifySessionToken (jose boundary)', () => {
 
     await expect(verifySessionToken(VALID_JWT)).rejects.toThrow('BETTER_AUTH_URL is not configured');
     expect(verifyJwtMock).not.toHaveBeenCalled();
+  });
+
+  it('defaults to the current production origin when BETTER_AUTH_URL is missing', async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    delete process.env.BETTER_AUTH_URL;
+    try {
+      await verifySessionToken(VALID_JWT);
+      expect(verifyJwtMock).toHaveBeenCalledWith(VALID_JWT, 'test-jwks', {
+        issuer: DEFAULT_PRODUCTION_BETTER_AUTH_URL,
+        audience: DEFAULT_PRODUCTION_BETTER_AUTH_URL,
+      });
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
   });
 
   it('builds the JWKS URL from the base URL and honours an explicit override', () => {

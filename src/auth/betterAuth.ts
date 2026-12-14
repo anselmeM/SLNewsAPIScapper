@@ -19,10 +19,17 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(
     .filter((code): code is string => typeof code === 'string'),
 );
 
+/**
+ * Current public web origin, used only while the production Render dashboard
+ * still lacks BETTER_AUTH_URL. It is not a secret; override the env immediately
+ * when the custom domain (or any other auth origin) goes live.
+ */
+export const DEFAULT_PRODUCTION_BETTER_AUTH_URL = 'https://sl-news.vercel.app';
+
 function normalizedBaseUrl(raw: string | undefined): string | null {
   const value = raw?.trim();
-  if (!value) return null;
-  return value.replace(/\/+$/, '');
+  if (value) return value.replace(/\/+$/, '');
+  return process.env.NODE_ENV === 'production' ? DEFAULT_PRODUCTION_BETTER_AUTH_URL : null;
 }
 
 /** Better Auth is optional: the static API_KEY alone keeps working without it. */
