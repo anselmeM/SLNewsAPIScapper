@@ -71,6 +71,11 @@ interface VideoQueryOptions {
  *           type: string
  *         description: Filter by category (comma-separated or single)
  *       - in: query
+ *         name: topic
+ *         schema:
+ *           type: string
+ *         description: Canonical topic filter (e.g. news, sports); invalid values return 400
+ *       - in: query
  *         name: q
  *         schema:
  *           type: string
@@ -89,9 +94,9 @@ interface VideoQueryOptions {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { channel, category, limit, page, q } = req.query;
+    const { channel, category, topic, limit, page, q } = req.query;
 
-    const filters = parseListFilters({ q, category });
+    const filters = parseListFilters({ q, category, topic });
     if (filters.error) {
       return res.status(400).json({ error: filters.error });
     }

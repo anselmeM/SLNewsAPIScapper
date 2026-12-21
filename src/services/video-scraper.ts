@@ -5,6 +5,7 @@ import { mapWithConcurrency } from '../utils/concurrency.js';
 import { scraperConcurrency } from '../config/scraper-tuning.js';
 import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
 import { parseYouTubeAtomFeed } from './youtube-feed.js';
+import { topicsForCategories } from '../config/taxonomy.js';
 import logger from '../logger.js';
 
 export { parseYouTubeAtomFeed, type ParsedVideo } from './youtube-feed.js';
@@ -72,6 +73,7 @@ export async function syncYouTubeChannel(
             publishedAtSource: v.publishedAtSource,
             publishedAtRaw: v.publishedAtRaw,
             category: v.category,
+            topics: topicsForCategories(v.category),
           },
         });
 

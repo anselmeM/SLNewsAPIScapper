@@ -5,6 +5,7 @@ import { parsePublishedDate } from '../../utils/dates.js';
 import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
 import logger from '../../logger.js';
+import type { DedupeIndex } from '../dedupe.js';
 import { extractArticleParagraphs } from './content.js';
 import {
   conditionalHeaders,
@@ -95,7 +96,16 @@ async function readSitemapPage(
   }
 }
 
-async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadlineAt: number): Promise<boolean> {
+async function ingestSitemapUrl(
+  url: string,
+  source: SitemapSourceConfig,
+  deadlineAt: number,
+  dedupeIndex?: DedupeIndex,
+): Promise<boolean> {
+  if (dedupeIndex?.isDuplicate(url, '')) {
+    logger.info({ url }, 'Skipping sitemap story whose link is already known from a recent run');
+    return false;
+  }
   try {
     const pageResponse = await fetchWithRetry(
       url,
@@ -105,6 +115,10 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
     const html = readBody(pageResponse.data);
     const page$ = cheerio.load(html);
     const title = page$('meta[property="og:title"]').attr('content') || page$('title').text().trim() || 'Untitled';
+    if (dedupeIndex?.isDuplicate(url, title)) {
+      logger.info({ url, title }, 'Skipping sitemap story that duplicates a recent story from another source');
+      return false;
+    }
     const description =
       page$('meta[property="og:description"]').attr('content') ||
       page$('meta[name="description"]').attr('content') ||
@@ -134,6 +148,7 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
         author: author.slice(0, 200),
         description: description.slice(0, 500),
         category: [],
+        topics: [],
         imageUrl,
         paragraphs,
         contentSource,
@@ -142,6 +157,7 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
         source: source.name,
       },
     });
+    dedupeIndex?.add(url, title);
     return true;
   } catch (itemErr) {
     logger.warn({ url, error: itemErr }, 'Sitemap item scrape failed');
@@ -160,6 +176,7 @@ async function scrapeSitemapSource(
   deadlineAt: number,
   cache: IngestionCacheState,
   maxIngest: number,
+  dedupeIndex?: DedupeIndex,
 ): Promise<number> {
   let ingested = 0;
   const existingLinks = await loadExistingLinks(source.name, deadlineAt);
@@ -240,7 +257,7 @@ async function scrapeSitemapSource(
         logger.warn({ ingested, deadlineAt }, 'Ingestion deadline reached; skipping remaining sitemap items');
         return ingested;
       }
-      if (await ingestSitemapUrl(url, source, deadlineAt)) {
+      if (await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex)) {
         existingLinks.add(url);
         ingested++;
       }
@@ -301,7 +318,7 @@ async function scrapeSitemapSource(
         logger.warn({ ingested, deadlineAt }, 'Ingestion deadline reached; skipping remaining sitemap items');
         return ingested;
       }
-      if (await ingestSitemapUrl(url, source, deadlineAt)) {
+      if (await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex)) {
         existingLinks.add(url);
         ingested++;
       }
@@ -321,6 +338,7 @@ async function scrapeSitemapSource(
 export async function scrapeTelegraphFromSitemap(
   deadlineAt: number,
   cache: IngestionCacheState = createIngestionCacheState(),
+  dedupeIndex?: DedupeIndex,
 ): Promise<number> {
   let ingested = 0;
   try {
@@ -336,7 +354,7 @@ export async function scrapeTelegraphFromSitemap(
       }
       const remaining = SITEMAP_MAX_INGEST_PER_RUN - ingested;
       if (remaining <= 0) break;
-      ingested += await scrapeSitemapSource(source, deadlineAt, cache, remaining);
+      ingested += await scrapeSitemapSource(source, deadlineAt, cache, remaining, dedupeIndex);
     }
 
     logger.info({ ingested }, 'Sitemap scrape complete');

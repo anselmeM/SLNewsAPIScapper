@@ -214,7 +214,7 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       if (Date.now() >= deadlineAt) {
         phases.sitemap = { status: 'deadline', duration_ms: 0, ingested: 0 };
       } else {
-        const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt, cache);
+        const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt, cache, dedupeIndex);
         phases.sitemap = {
           status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
           duration_ms: Date.now() - phaseStartedAt,

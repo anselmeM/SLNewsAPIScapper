@@ -45,17 +45,17 @@ Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` r
 | Method | Endpoint             | Auth                     | Description                                                                                                                    |
 | ------ | -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | GET    | `/`                  | Public                   | Service metadata and endpoint list                                                                                             |
-| GET    | `/api/news`          | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
+| GET    | `/api/news`          | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`, `topic`)                                         |
 | GET    | `/api/news/:id`      | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
-| GET    | `/api/videos`        | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
+| GET    | `/api/videos`        | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`, `topic`)                                        |
 | GET    | `/api/videos/:id`    | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
 | POST   | `/api/videos/sync`   | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
 | GET    | `/api/stats`         | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness, data-quality counters and last ingestion run summary                             |
 | GET    | `/api/stats/sources` | Bearer · `internal:read` | Persisted per-source ingestion health and backoff state (news feeds and video channels)                                        |
 | GET    | `/api/health`        | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
 | GET    | `/api/ready`         | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
-| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
-| GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
+| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `topic`, `from`, `to`, `q`)      |
+| GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `topic`, `from`, `to`, `q`) |
 | GET    | `/v1/stats`          | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
 | GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)               |
 | GET    | `/v1/public/videos`  | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                          |
@@ -202,7 +202,7 @@ The migration runs as part of the normal deploy (`prisma migrate deploy`), needs
 - **User agent.** Defaults to the existing browser-like Chrome UA; set `SCRAPER_USER_AGENT` to a descriptive bot identifier without changing scraping behaviour.
 - **Pinned, proxy-free outbound fetches.** Feed, sitemap, article-page and image URLs are checked for loopback/private/link-local/metadata hosts (including IPv4-mapped IPv6 forms, expanded or hex) and then fetched through an agent whose DNS lookup validates every answer and pins the socket to the checked address. Ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` settings are deliberately ignored (`proxy: false`): a proxy would resolve the feed-controlled hostname itself and bypass that validation. Redirects are followed manually (max 5 hops) and every `Location` is re-validated before the next request, so a redirect to a private literal is rejected before any connection. Use direct egress; a proxy-aware fetch path would need its own destination validation.
 
-**Known limitations:** there is no persisted sitemap cursor or `<lastmod>` high-water mark, so each run still re-reads the newest sitemap pages; URL canonicalization is unchanged (scheme/`www`/AMP variants can still create duplicate rows); category taxonomy normalization and the empty `category` on sitemap-ingested archive rows are untouched; existing video rows are still skipped rather than refreshed.
+**Known limitations:** URL canonicalization is unchanged (scheme/`www`/AMP variants can still create duplicate rows); existing video rows are still skipped rather than refreshed; sitemap archive rows start with an empty `category` (topics derive from categories, so they stay `other`/empty until tagged) and recently seen rows refresh headline/summary/feed body only when the stored body came from the feed (page bodies are preserved).
 
 ## Data quality and provenance
 
@@ -222,32 +222,35 @@ Every stored date and body records **why** it has the value it does, so bad publ
 
 **Monitoring counters.** `/api/stats` (and `/v1/stats`) include `articles.missing_date`, `articles.empty_content` (rows whose `contentSource` is `empty` or the legacy `summary`) and `videos.missing_date`. Articles and videos also have an `updatedAt` timestamp now.
 
+**Canonical topics.** Publisher tags stay in `category` for backward compatibility; ingestion also derives normalized `topics` slugs (`politics`, `business`, `sports`, `health`, `education`, `justice`, `culture`, `environment`, `technology`, `world`, `opinion`, `society`, `religion`, `news`, `other`) via `src/config/taxonomy.ts`. `/v1/news`, `/v1/videos`, `/api/news` and `/api/videos` accept an optional `topic` filter (`400` for unknown names), and `/v1` payloads include `topics`. Existing rows start with an empty list after the `20261221140000_taxonomy_topics` migration; run `npm run topics:backfill` once after deploying it (safe to rerun; `-- --dry-run` previews counts).
+
 **Known gaps:** legacy rows keep `contentSource: null` and an assumed `published` date source (there is no historical re-parse/backfill, so pre-existing undated rows are still served by `/v1` until re-ingested); existing video rows are skipped and not retro-repaired; undated rows are hidden from `/v1` rather than moved to a quarantine table; there is no admin tooling for provenance review/repair; and date accuracy still depends on publisher markup.
 
 ## Scripts
 
-| Command                     | Purpose                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------ |
-| `npm run build`             | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                               |
-| `npm run dev`               | Start the API with watch/reload (`tsx watch src/server.ts`)                                |
-| `npm run dev:all`           | Run ingestion once, then start the API (`tsx src/index.ts`)                                |
-| `npm start`                 | Start the compiled API (`node dist/server.js`)                                             |
-| `npm run scrape`            | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                     |
-| `npm run sources:check`     | Validate configured feeds, channels, sitemaps and news selectors ([docs](docs/SOURCES.md)) |
-| `npm test`                  | Run the Vitest unit suite once (`vitest run`)                                              |
-| `npm run test:coverage`     | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)               |
-| `npm run typecheck`         | Typecheck the project (`tsc --noEmit`)                                                     |
-| `npm run lint`              | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)               |
-| `npm run lint:oxlint`       | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                    |
-| `npm run lint:fix`          | oxlint `--fix` followed by Prettier `--write`                                              |
-| `npm run format`            | Prettier write on `src/`                                                                   |
-| `npm run db:push`           | Push the Prisma schema without migrations (local/dev only)                                 |
-| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`)                                       |
-| `npm run db:baseline`       | Mark the baseline migration as applied (existing databases only)                           |
-| `npm run keys:create`       | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`)   |
-| `npm run keys:list`         | List customer keys, scopes, status and today's request count                               |
-| `npm run keys:revoke`       | Revoke a customer key (`-- --id <n>`)                                                      |
-| `npm run test:integration`  | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                        |
+| Command                     | Purpose                                                                                      |
+| --------------------------- | -------------------------------------------------------------------------------------------- |
+| `npm run build`             | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                                 |
+| `npm run dev`               | Start the API with watch/reload (`tsx watch src/server.ts`)                                  |
+| `npm run dev:all`           | Run ingestion once, then start the API (`tsx src/index.ts`)                                  |
+| `npm start`                 | Start the compiled API (`node dist/server.js`)                                               |
+| `npm run scrape`            | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                       |
+| `npm run sources:check`     | Validate configured feeds, channels, sitemaps and news selectors ([docs](docs/SOURCES.md))   |
+| `npm run topics:backfill`   | Recompute canonical `topics` from stored `category` rows (batch, idempotent; `-- --dry-run`) |
+| `npm test`                  | Run the Vitest unit suite once (`vitest run`)                                                |
+| `npm run test:coverage`     | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)                 |
+| `npm run typecheck`         | Typecheck the project (`tsc --noEmit`)                                                       |
+| `npm run lint`              | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)                 |
+| `npm run lint:oxlint`       | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                      |
+| `npm run lint:fix`          | oxlint `--fix` followed by Prettier `--write`                                                |
+| `npm run format`            | Prettier write on `src/`                                                                     |
+| `npm run db:push`           | Push the Prisma schema without migrations (local/dev only)                                   |
+| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`)                                         |
+| `npm run db:baseline`       | Mark the baseline migration as applied (existing databases only)                             |
+| `npm run keys:create`       | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`)     |
+| `npm run keys:list`         | List customer keys, scopes, status and today's request count                                 |
+| `npm run keys:revoke`       | Revoke a customer key (`-- --id <n>`)                                                        |
+| `npm run test:integration`  | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                          |
 
 ## Testing
 

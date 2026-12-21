@@ -22,9 +22,12 @@ export interface FeedItem {
 export interface ExistingArticleMeta {
   id: number;
   link: string;
+  title: string;
   imageUrl: string | null;
   description: string | null;
   category: string[];
+  topics?: string[];
+  createdAt?: Date;
   source: string;
   paragraphs: string[];
   contentSource: string | null;
