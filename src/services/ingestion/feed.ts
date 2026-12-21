@@ -3,7 +3,9 @@ import { prisma } from '../../db.js';
 import { SIERRA_LEONE_SOURCES } from '../../config/sources.js';
 import type { DedupeIndex } from '../dedupe.js';
 import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from '../source-health.js';
-import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
+import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { scraperConcurrency } from '../../config/scraper-tuning.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
 import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
@@ -190,8 +192,6 @@ async function createArticle(
       source: sourceName,
     },
   });
-
-  await sleep(1000);
 }
 
 async function ingestSource(
@@ -225,13 +225,15 @@ async function ingestSource(
   const existingByLink = await loadExisting(pendingItems.map((pending) => pending.link));
   const counts = { created: 0, updated: 0, failed_items: 0, not_modified: false };
 
-  for (const { item, link, title } of pendingItems) {
+  // Dedupe decisions were made before this loop; page/DB work within the source
+  // can run with bounded concurrency while per-host pacing spaces requests.
+  await mapWithConcurrency(pendingItems, scraperConcurrency(), async ({ item, link, title }) => {
     try {
       const existing = existingByLink.get(link);
       if (existing) {
         const updated = await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
         if (updated) counts.updated += 1;
-        continue;
+        return;
       }
       await createArticle(item, link, title, source.name, source.contentSelector);
       counts.created += 1;
@@ -239,7 +241,7 @@ async function ingestSource(
       counts.failed_items += 1;
       logger.warn({ title, error: itemError }, 'Error ingesting article');
     }
-  }
+  });
   return counts;
 }
 

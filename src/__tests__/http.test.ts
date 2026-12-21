@@ -11,6 +11,8 @@ import {
   MAX_RETRY_AFTER_MS,
   MAX_BACKOFF_MS,
   responseHeader,
+  paceRequest,
+  resetRequestPacer,
 } from '../utils/http.js';
 
 vi.mock('axios');
@@ -29,6 +31,38 @@ describe('http utilities', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.mocked(axios.get).mockReset();
+    resetRequestPacer();
+  });
+
+  describe('paceRequest', () => {
+    it('spaces requests to the same host while leaving other hosts independent', async () => {
+      const waits: number[] = [];
+      const sleepFn = async (ms: number): Promise<void> => {
+        waits.push(ms);
+      };
+
+      await paceRequest('https://a.example/first', { delayMs: 1000, now: 0, sleepFn });
+      await paceRequest('https://a.example/second', { delayMs: 1000, now: 100, sleepFn });
+      expect(waits).toEqual([900]);
+
+      await paceRequest('https://b.example/first', { delayMs: 1000, now: 100, sleepFn });
+      expect(waits).toEqual([900]);
+
+      await paceRequest('https://a.example/third', { delayMs: 1000, now: 2000, sleepFn });
+      expect(waits).toEqual([900]);
+    });
+
+    it('does no waiting when the delay is zero or disabled', async () => {
+      const waits: number[] = [];
+      const sleepFn = async (ms: number): Promise<void> => {
+        waits.push(ms);
+      };
+
+      await paceRequest('https://a.example/first', { delayMs: 0, now: 0, sleepFn });
+      await paceRequest('https://a.example/second', { delayMs: 0, now: 0, sleepFn });
+
+      expect(waits).toEqual([]);
+    });
   });
 
   describe('sleep', () => {
