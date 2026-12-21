@@ -3,7 +3,7 @@ import { SIERRA_LEONE_VIDEO_SOURCES, VideoSourceConfig, getYouTubeFeedUrl } from
 import { fetchWithRetry, USER_AGENT } from '../utils/http.js';
 import { mapWithConcurrency } from '../utils/concurrency.js';
 import { scraperConcurrency } from '../config/scraper-tuning.js';
-import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
+import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from './source-health.js';
 import { parseYouTubeAtomFeed } from './youtube-feed.js';
 import { topicsForCategories } from '../config/taxonomy.js';
 import { tagsForText } from './team-tags.js';
@@ -172,6 +172,7 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
   channelsSucceeded: number;
   channelsFailed: number;
   channelsSkipped: number;
+  channelsBackedOff: number;
 }> {
   logger.info('Starting Sierra Leone Video Ingestion Cycle');
 
@@ -183,6 +184,7 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
   let channelsSucceeded = 0;
   let channelsFailed = 0;
   let channelsSkipped = 0;
+  let channelsBackedOff = 0;
 
   const channelResults = await mapWithConcurrency(SIERRA_LEONE_VIDEO_SOURCES, scraperConcurrency(), async (source) => {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
@@ -193,6 +195,20 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
       return {
         source,
         skippedByDeadline: true,
+        skippedByBackoff: false,
+        ingested: 0,
+        updated: 0,
+        skipped: 0,
+        errors: 0,
+        feedOk: false,
+      };
+    }
+    if (shouldSkipSource(source.name, Date.now(), 'video')) {
+      logger.info({ channel: source.name }, 'Skipping video channel during backoff');
+      return {
+        source,
+        skippedByDeadline: false,
+        skippedByBackoff: true,
         ingested: 0,
         updated: 0,
         skipped: 0,
@@ -201,12 +217,16 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
       };
     }
     const result = await syncYouTubeChannel(source, deadlineAt);
-    return { source, skippedByDeadline: false, ...result };
+    return { source, skippedByDeadline: false, skippedByBackoff: false, ...result };
   });
 
   for (const result of channelResults) {
     if (result.skippedByDeadline) {
       channelsSkipped += 1;
+      continue;
+    }
+    if (result.skippedByBackoff) {
+      channelsBackedOff += 1;
       continue;
     }
     channelsAttempted += 1;
@@ -232,5 +252,6 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
     channelsSucceeded,
     channelsFailed,
     channelsSkipped,
+    channelsBackedOff,
   };
 }

@@ -120,6 +120,7 @@ export interface VideoPhaseSummary {
   channels_succeeded: number;
   channels_failed: number;
   channels_skipped: number;
+  channels_backed_off: number;
   ingested: number;
   updated: number;
   skipped: number;

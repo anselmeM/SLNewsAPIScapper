@@ -381,6 +381,28 @@ describe('video-scraper', () => {
       expect(stats.channelsSkipped).toBe(0);
     });
 
+    it('honours persisted video-source backoff and skips backed-off channels', async () => {
+      const { recordSourceFailure } = await import('../services/source-health.js');
+      const backedOffChannelId = 'UCAAeZ5UM1LURZSWPGhteWpw';
+      recordSourceFailure('AYV Media Empire', new Error('temporary outage'), Date.now(), 'video');
+      vi.mocked(axios.get).mockResolvedValue({ data: SAMPLE_ATOM_FEED });
+
+      const stats = await runSierraLeoneVideoIngestion();
+
+      const calledUrls = vi.mocked(axios.get).mock.calls.map(([url]) => String(url));
+      expect(calledUrls).toHaveLength(7);
+      expect(calledUrls).not.toContain(`https://www.youtube.com/feeds/videos.xml?channel_id=${backedOffChannelId}`);
+      expect(stats).toMatchObject({
+        channelsAttempted: 7,
+        channelsBackedOff: 1,
+        channelsSucceeded: 7,
+        channelsFailed: 0,
+      });
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({ source: 'AYV Media Empire', kind: 'video', failures: 1 }),
+      );
+    });
+
     it('skips all channels when the deadline has already passed', async () => {
       vi.mocked(axios.get).mockResolvedValue({ data: SAMPLE_ATOM_FEED });
 
@@ -397,6 +419,7 @@ describe('video-scraper', () => {
         channelsSucceeded: 0,
         channelsFailed: 0,
         channelsSkipped: 8,
+        channelsBackedOff: 0,
       });
     });
   });

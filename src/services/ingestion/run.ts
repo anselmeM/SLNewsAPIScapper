@@ -50,6 +50,7 @@ function emptyPhases(): IngestionPhasesSummary {
       channels_succeeded: 0,
       channels_failed: 0,
       channels_skipped: 0,
+      channels_backed_off: 0,
       ingested: 0,
       updated: 0,
       skipped: 0,
@@ -144,12 +145,18 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       let phaseStartedAt = Date.now();
       const videoResult = await runSierraLeoneVideoIngestion(deadlineAt);
       phases.videos = {
-        status: videoResult.channelsSkipped > 0 ? 'deadline' : videoResult.channelsFailed > 0 ? 'partial' : 'ok',
+        status:
+          videoResult.channelsSkipped > 0
+            ? 'deadline'
+            : videoResult.channelsFailed > 0 || videoResult.channelsBackedOff > 0
+              ? 'partial'
+              : 'ok',
         duration_ms: Date.now() - phaseStartedAt,
         channels_attempted: videoResult.channelsAttempted,
         channels_succeeded: videoResult.channelsSucceeded,
         channels_failed: videoResult.channelsFailed,
         channels_skipped: videoResult.channelsSkipped,
+        channels_backed_off: videoResult.channelsBackedOff,
         ingested: videoResult.totalIngested,
         updated: videoResult.totalUpdated,
         skipped: videoResult.totalSkipped,
