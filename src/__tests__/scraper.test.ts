@@ -1035,6 +1035,62 @@ describe('runSierraLeoneIngestion', () => {
     expect(saved.sitemaps['The Sierra Leone Telegraph']).toMatchObject({ archive_page: 4, archive_complete: true });
   });
 
+  it('falls back to JSON-LD body content and the page meta description', async () => {
+    const link = `${ARTICLE_PREFIX}jsonld`;
+    const bodyA = 'First JSON-LD paragraph that is comfortably longer than forty characters.';
+    const bodyB = 'Second JSON-LD paragraph that is also comfortably longer than forty characters.';
+    const pageHtml = `<html><head>
+      <meta property="og:description" content="Page meta summary">
+      </head><body>
+        <div class="entry-content"><div class="not-a-paragraph">Changed markup</div></div>
+        <script type="application/ld+json">${JSON.stringify({ articleBody: `${bodyA}\n\n${bodyB}` })}</script>
+      </body></html>`;
+    mockHttp((url) => {
+      if (url === link) return pageHtml;
+      return baseRoutes({
+        [FEED_URLS[0]]: [{ link, title: 'Fallback Extraction Article' }],
+      })(url);
+    });
+
+    const { upsert } = await articleMocks();
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.paragraphs).toEqual([bodyA, bodyB]);
+    expect(create.contentSource).toBe('page');
+    expect(create.description).toBe('Page meta summary');
+  });
+
+  it('uses sitemap extraction fallback for old archive pages with changed markup', async () => {
+    const story = SITEMAP_STORY;
+    const body = 'Archive body paragraph that is comfortably longer than forty characters.';
+    const pageHtml = `<html><head>
+      <meta property="og:title" content="Archive Story">
+      <meta property="og:description" content="Archive summary">
+      <meta property="article:published_time" content="2026-09-01T10:00:00Z">
+      </head><body>
+        <main><p>${body}</p></main>
+      </body></html>`;
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([story]);
+      if (url === story) return pageHtml;
+      if (url.startsWith('https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-')) return httpError(404);
+      return baseRoutes({})(url);
+    });
+
+    const { findMany, upsert } = await articleMocks();
+    findMany.mockImplementation(findManyRouting({}));
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.paragraphs).toEqual([body]);
+    expect(create.contentSource).toBe('page');
+  });
+
   it('handles individual article ingestion errors without aborting the run', async () => {
     const link = `${ARTICLE_PREFIX}13`;
     const feedParagraph = 'C'.repeat(60);
