@@ -30,6 +30,7 @@ const SUMMARY: IngestionRunSummary = {
       succeeded: 1,
       failed: 0,
       skipped: 0,
+      not_modified: 0,
       created: 1,
       updated: 0,
       failed_items: 0,

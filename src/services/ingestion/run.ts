@@ -4,6 +4,7 @@ import logger from '../../logger.js';
 import { runSierraLeoneVideoIngestion } from '../video-scraper.js';
 import { loadSourceHealth, saveSourceHealth } from '../source-health-store.js';
 import { backfillImages, repairMissingContent } from './backfill.js';
+import { loadIngestionCache, saveIngestionCache } from './cache.js';
 import { ingestFeeds } from './feed.js';
 import { INGESTION_LEASE_GRACE_MS, acquireIngestionLease, releaseIngestionLease } from './run-lease.js';
 import { scrapeTelegraphFromSitemap } from './sitemap.js';
@@ -34,6 +35,7 @@ function emptyPhases(): IngestionPhasesSummary {
       succeeded: 0,
       failed: 0,
       skipped: 0,
+      not_modified: 0,
       created: 0,
       updated: 0,
       failed_items: 0,
@@ -140,12 +142,13 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
     const dedupeIndex = new DedupeIndex(recentStories);
 
     await loadSourceHealth();
+    const cache = await loadIngestionCache();
     let fatalError: unknown;
 
     try {
       // Feed pass.
       let phaseStartedAt = Date.now();
-      const feedResult = await ingestFeeds(context, dedupeIndex);
+      const feedResult = await ingestFeeds(context, dedupeIndex, cache);
       phases.feeds = {
         status: feedResult.deadline_reached
           ? 'deadline'
@@ -159,6 +162,7 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
         succeeded: feedResult.succeeded,
         failed: feedResult.failed,
         skipped: feedResult.skipped,
+        not_modified: feedResult.not_modified,
         created: feedResult.created,
         updated: feedResult.updated,
         failed_items: feedResult.failed_items,
@@ -210,7 +214,7 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       if (Date.now() >= deadlineAt) {
         phases.sitemap = { status: 'deadline', duration_ms: 0, ingested: 0 };
       } else {
-        const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt);
+        const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt, cache);
         phases.sitemap = {
           status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
           duration_ms: Date.now() - phaseStartedAt,
@@ -238,8 +242,10 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       fatalError = error;
       logger.error({ error }, 'Ingestion cycle failed unexpectedly');
     } finally {
-      // Persist even when a later phase throws so this run's backoff is not lost.
+      // Persist even when a later phase throws so this run's backoff and cache
+      // progress are not lost.
       await saveSourceHealth();
+      await saveIngestionCache(cache);
     }
 
     const deadlineReached =

@@ -6,6 +6,8 @@ import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from '../s
 import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
+import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
+import type { IngestionCacheState } from './cache.js';
 import {
   canRepairContent,
   contentRepairUpdate,
@@ -193,18 +195,32 @@ async function ingestSource(
   source: (typeof SIERRA_LEONE_SOURCES)[number],
   context: IngestionRunContext,
   dedupeIndex: DedupeIndex,
-): Promise<{ created: number; updated: number; failed_items: number }> {
+  cache: IngestionCacheState,
+): Promise<{ created: number; updated: number; failed_items: number; not_modified: boolean }> {
   logger.info({ source: source.name }, 'Checking feed');
-  const feedResponse = await fetchWithRetry(source.feedUrl, {
-    timeout: FEED_TIMEOUT_MS,
-    headers: { 'User-Agent': USER_AGENT },
-  });
+  const feedResponse = await fetchWithRetry(
+    source.feedUrl,
+    {
+      timeout: FEED_TIMEOUT_MS,
+      headers: {
+        'User-Agent': USER_AGENT,
+        ...conditionalHeaders(cache.validators[source.feedUrl]),
+      },
+    },
+    { acceptNotModified: true },
+  );
+  if (feedResponse.status === 304) {
+    recordSourceSuccess(source.name);
+    logger.info({ source: source.name }, 'Feed not modified (304); skipping parse');
+    return { created: 0, updated: 0, failed_items: 0, not_modified: true };
+  }
+  rememberValidator(cache, source.feedUrl, feedResponse.headers);
   const feed = await parser.parseString(String(feedResponse.data));
   recordSourceSuccess(source.name);
 
   const pendingItems = dedupePending(source.name, pendingFeedItems(feed.items as FeedItem[]), dedupeIndex);
   const existingByLink = await loadExisting(pendingItems.map((pending) => pending.link));
-  const counts = { created: 0, updated: 0, failed_items: 0 };
+  const counts = { created: 0, updated: 0, failed_items: 0, not_modified: false };
 
   for (const { item, link, title } of pendingItems) {
     try {
@@ -225,12 +241,17 @@ async function ingestSource(
 }
 
 /** One pass over every configured RSS source, sharing the run's budgets. */
-export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: DedupeIndex): Promise<FeedPassResult> {
+export async function ingestFeeds(
+  context: IngestionRunContext,
+  dedupeIndex: DedupeIndex,
+  cache: IngestionCacheState = createIngestionCacheState(),
+): Promise<FeedPassResult> {
   const totals: FeedPassResult = {
     attempted: 0,
     succeeded: 0,
     failed: 0,
     skipped: 0,
+    not_modified: 0,
     created: 0,
     updated: 0,
     failed_items: 0,
@@ -254,8 +275,9 @@ export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: Ded
 
     totals.attempted += 1;
     try {
-      const counts = await ingestSource(source, context, dedupeIndex);
+      const counts = await ingestSource(source, context, dedupeIndex, cache);
       totals.succeeded += 1;
+      if (counts.not_modified) totals.not_modified += 1;
       totals.created += counts.created;
       totals.updated += counts.updated;
       totals.failed_items += counts.failed_items;
