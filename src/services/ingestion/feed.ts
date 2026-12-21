@@ -3,9 +3,13 @@ import { prisma } from '../../db.js';
 import { SIERRA_LEONE_SOURCES } from '../../config/sources.js';
 import type { DedupeIndex } from '../dedupe.js';
 import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from '../source-health.js';
-import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
+import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { scraperConcurrency } from '../../config/scraper-tuning.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
+import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
+import type { IngestionCacheState } from './cache.js';
 import {
   canRepairContent,
   contentRepairUpdate,
@@ -132,6 +136,9 @@ async function updateExistingArticle(
     contentRepairs.repairs++;
     const page = await fetchArticlePage(link, contentSelectorForSource(existing.source));
     Object.assign(updateData, contentRepairUpdate(page, existing, updateData.imageUrl !== undefined));
+    if (!existing.description && updateData.description === undefined && page.description) {
+      updateData.description = page.description;
+    }
   }
 
   if (Object.keys(updateData).length > 0) {
@@ -160,7 +167,7 @@ async function createArticle(
   const contentAttempts = contentSource === 'empty' ? 1 : 0;
   // Prefer the feed image (free); fall back to the page og:image.
   const imageUrl = await finalizeImageUrl(resolveFeedImage(link, feedHtml) ?? page.imageUrl);
-  const description = extractDescription(item);
+  const description = extractDescription(item) ?? page.description;
   const published = parsePublishedDate(item.pubDate);
 
   // Upsert instead of create: if an overlapping scrape run ingested this link
@@ -185,34 +192,48 @@ async function createArticle(
       source: sourceName,
     },
   });
-
-  await sleep(1000);
 }
 
 async function ingestSource(
   source: (typeof SIERRA_LEONE_SOURCES)[number],
   context: IngestionRunContext,
   dedupeIndex: DedupeIndex,
-): Promise<{ created: number; updated: number; failed_items: number }> {
+  cache: IngestionCacheState,
+): Promise<{ created: number; updated: number; failed_items: number; not_modified: boolean }> {
   logger.info({ source: source.name }, 'Checking feed');
-  const feedResponse = await fetchWithRetry(source.feedUrl, {
-    timeout: FEED_TIMEOUT_MS,
-    headers: { 'User-Agent': USER_AGENT },
-  });
+  const feedResponse = await fetchWithRetry(
+    source.feedUrl,
+    {
+      timeout: FEED_TIMEOUT_MS,
+      headers: {
+        'User-Agent': USER_AGENT,
+        ...conditionalHeaders(cache.validators[source.feedUrl]),
+      },
+    },
+    { acceptNotModified: true },
+  );
+  if (feedResponse.status === 304) {
+    recordSourceSuccess(source.name);
+    logger.info({ source: source.name }, 'Feed not modified (304); skipping parse');
+    return { created: 0, updated: 0, failed_items: 0, not_modified: true };
+  }
+  rememberValidator(cache, source.feedUrl, feedResponse.headers);
   const feed = await parser.parseString(String(feedResponse.data));
   recordSourceSuccess(source.name);
 
   const pendingItems = dedupePending(source.name, pendingFeedItems(feed.items as FeedItem[]), dedupeIndex);
   const existingByLink = await loadExisting(pendingItems.map((pending) => pending.link));
-  const counts = { created: 0, updated: 0, failed_items: 0 };
+  const counts = { created: 0, updated: 0, failed_items: 0, not_modified: false };
 
-  for (const { item, link, title } of pendingItems) {
+  // Dedupe decisions were made before this loop; page/DB work within the source
+  // can run with bounded concurrency while per-host pacing spaces requests.
+  await mapWithConcurrency(pendingItems, scraperConcurrency(), async ({ item, link, title }) => {
     try {
       const existing = existingByLink.get(link);
       if (existing) {
         const updated = await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
         if (updated) counts.updated += 1;
-        continue;
+        return;
       }
       await createArticle(item, link, title, source.name, source.contentSelector);
       counts.created += 1;
@@ -220,17 +241,22 @@ async function ingestSource(
       counts.failed_items += 1;
       logger.warn({ title, error: itemError }, 'Error ingesting article');
     }
-  }
+  });
   return counts;
 }
 
 /** One pass over every configured RSS source, sharing the run's budgets. */
-export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: DedupeIndex): Promise<FeedPassResult> {
+export async function ingestFeeds(
+  context: IngestionRunContext,
+  dedupeIndex: DedupeIndex,
+  cache: IngestionCacheState = createIngestionCacheState(),
+): Promise<FeedPassResult> {
   const totals: FeedPassResult = {
     attempted: 0,
     succeeded: 0,
     failed: 0,
     skipped: 0,
+    not_modified: 0,
     created: 0,
     updated: 0,
     failed_items: 0,
@@ -254,8 +280,9 @@ export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: Ded
 
     totals.attempted += 1;
     try {
-      const counts = await ingestSource(source, context, dedupeIndex);
+      const counts = await ingestSource(source, context, dedupeIndex, cache);
       totals.succeeded += 1;
+      if (counts.not_modified) totals.not_modified += 1;
       totals.created += counts.created;
       totals.updated += counts.updated;
       totals.failed_items += counts.failed_items;

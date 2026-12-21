@@ -4,7 +4,9 @@ import { SIERRA_LEONE_VIDEO_SOURCES, VideoSourceConfig, getYouTubeFeedUrl } from
 import { normalizeArticleUrl } from '../utils/url.js';
 import { toWatchUrl } from '../utils/videoUrl.js';
 import { parsePublishedDate, PubDateSource } from '../utils/dates.js';
-import { fetchWithRetry, USER_AGENT, sleep } from '../utils/http.js';
+import { fetchWithRetry, USER_AGENT } from '../utils/http.js';
+import { mapWithConcurrency } from '../utils/concurrency.js';
+import { scraperConcurrency } from '../config/scraper-tuning.js';
 import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
 import logger from '../logger.js';
 
@@ -176,27 +178,29 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
   let channelsFailed = 0;
   let channelsSkipped = 0;
 
-  for (let index = 0; index < SIERRA_LEONE_VIDEO_SOURCES.length; index += 1) {
-    const source = SIERRA_LEONE_VIDEO_SOURCES[index];
+  const channelResults = await mapWithConcurrency(SIERRA_LEONE_VIDEO_SOURCES, scraperConcurrency(), async (source) => {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-      channelsSkipped += SIERRA_LEONE_VIDEO_SOURCES.length - index;
       logger.warn(
         { channel: source.name, deadlineAt },
         'Ingestion deadline reached; skipping remaining video channels',
       );
-      break;
+      return { source, skippedByDeadline: true, ingested: 0, skipped: 0, errors: 0, feedOk: false };
     }
+    const result = await syncYouTubeChannel(source, deadlineAt);
+    return { source, skippedByDeadline: false, ...result };
+  });
 
+  for (const result of channelResults) {
+    if (result.skippedByDeadline) {
+      channelsSkipped += 1;
+      continue;
+    }
     channelsAttempted += 1;
-    const { ingested, skipped, errors, feedOk } = await syncYouTubeChannel(source, deadlineAt);
-    if (feedOk) channelsSucceeded += 1;
+    if (result.feedOk) channelsSucceeded += 1;
     else channelsFailed += 1;
-    totalIngested += ingested;
-    totalSkipped += skipped;
-    totalErrors += errors;
-
-    // Small politeness pause between feeds
-    await sleep(500);
+    totalIngested += result.ingested;
+    totalSkipped += result.skipped;
+    totalErrors += result.errors;
   }
 
   logger.info({ totalIngested, totalSkipped, totalErrors }, 'Sierra Leone Video Ingestion Cycle Complete');

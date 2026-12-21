@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractArticleParagraphs,
+  extractFallbackParagraphs,
+  extractJsonLdParagraphs,
+  extractPageDescription,
+} from '../services/ingestion/content.js';
+
+const LONG_A = 'A long first paragraph that clearly exceeds the minimum fallback length.';
+const LONG_B = 'A second long paragraph that also exceeds the minimum fallback length.';
+
+describe('article content extraction', () => {
+  it('prefers the configured selector, normalizing whitespace and deduplicating', () => {
+    const html = `<div class="entry-content">
+      <p>  First
+        paragraph. </p>
+      <p>First paragraph.</p>
+      <p>Second paragraph.</p>
+    </div>`;
+
+    expect(extractArticleParagraphs(html, '.entry-content p')).toEqual(['First paragraph.', 'Second paragraph.']);
+  });
+
+  it('falls back to JSON-LD articleBody when the selector matches nothing', () => {
+    const html = `<html><body>
+      <div class="new-markup"><p>Not matched by the old selector.</p></div>
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [{ '@type': 'NewsArticle', articleBody: `${LONG_A}\n\n${LONG_B}` }],
+      })}</script>
+    </body></html>`;
+
+    expect(extractJsonLdParagraphs(html)).toEqual([LONG_A, LONG_B]);
+    expect(extractArticleParagraphs(html, '.entry-content p')).toEqual([LONG_A, LONG_B]);
+  });
+
+  it('ignores malformed JSON-LD blocks instead of throwing', () => {
+    const html = `<script type="application/ld+json">{not json</script><p>${LONG_A}</p>`;
+    expect(extractJsonLdParagraphs(html)).toEqual([]);
+    expect(extractArticleParagraphs(html, '.entry-content p')).toEqual([LONG_A]);
+  });
+
+  it('falls back to substance from article/main while stripping page chrome', () => {
+    const html = `<html><body>
+      <nav><p>${'Navigation link text '.repeat(5)}</p></nav>
+      <article>
+        <p>${LONG_A}</p>
+        <p>${LONG_B}</p>
+        <div class="share"><p>${'Share this story on social media. '.repeat(3)}</p></div>
+      </article>
+      <footer><p>${'Copyright footer text '.repeat(5)}</p></footer>
+    </body></html>`;
+
+    expect(extractFallbackParagraphs(html)).toEqual([LONG_A, LONG_B]);
+    expect(extractArticleParagraphs(html, '.missing-selector p')).toEqual([LONG_A, LONG_B]);
+  });
+
+  it('does not fabricate a body from short paragraphs or meta descriptions', () => {
+    const html = `<html><head><meta property="og:description" content="Short summary only"></head>
+      <body><p>Too short to be a paragraph.</p></body></html>`;
+
+    expect(extractArticleParagraphs(html, '.entry-content p')).toEqual([]);
+    expect(extractPageDescription(html)).toBe('Short summary only');
+  });
+
+  it('reads page descriptions in priority order and caps length', () => {
+    expect(
+      extractPageDescription(
+        `<meta name="description" content="Fallback description"><meta property="og:description" content="OG description">`,
+      ),
+    ).toBe('OG description');
+    expect(extractPageDescription(`<meta name="twitter:description" content="${'x'.repeat(600)}">`)).toHaveLength(500);
+    expect(extractPageDescription('<html><head></head></html>')).toBeNull();
+  });
+});

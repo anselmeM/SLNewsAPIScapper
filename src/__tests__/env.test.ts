@@ -130,6 +130,17 @@ describe('validateRuntimeEnv', () => {
     expect(result).toEqual({ errors: [], warnings: [] });
   });
 
+  it('warns about invalid scraper pacing tunables', () => {
+    const result = validateRuntimeEnv(
+      validProductionEnv({ SCRAPER_REQUEST_DELAY_MS: '-5', SCRAPER_CONCURRENCY: '0.5' }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toHaveLength(2);
+    expect(result.warnings.some((warning) => warning.includes('SCRAPER_REQUEST_DELAY_MS'))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes('SCRAPER_CONCURRENCY'))).toBe(true);
+  });
+
   it('warns about a malformed or non-http ALERT_WEBHOOK_URL instead of failing boot', () => {
     for (const ALERT_WEBHOOK_URL of ['not a url', 'ftp://hooks.example.test/abc']) {
       const result = validateRuntimeEnv(validProductionEnv({ ALERT_WEBHOOK_URL }));
