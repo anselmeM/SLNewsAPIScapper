@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { prisma } from '../../db.js';
 import { SIERRA_LEONE_SITEMAP_SOURCES, type SitemapSourceConfig } from '../../config/sitemap-sources.js';
 import { parsePublishedDate } from '../../utils/dates.js';
-import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
+import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
 import logger from '../../logger.js';
 import { extractArticleParagraphs } from './content.js';
@@ -161,7 +161,6 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
         source: source.name,
       },
     });
-    await sleep(1500);
     return true;
   } catch (itemErr) {
     logger.warn({ url, error: itemErr }, 'Sitemap item scrape failed');
