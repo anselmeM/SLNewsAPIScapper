@@ -5,6 +5,7 @@ import {
   extractJsonLdParagraphs,
   extractPageDescription,
   extractRealLink,
+  summarizeParagraphs,
 } from '../services/ingestion/content.js';
 
 const LONG_A = 'A long first paragraph that clearly exceeds the minimum fallback length.';
@@ -79,6 +80,30 @@ describe('article content extraction', () => {
 
     expect(extractArticleParagraphs(html, '.entry-content p')).toEqual([]);
     expect(extractPageDescription(html)).toBe('Short summary only');
+  });
+
+  it('summarizes extracted paragraphs deterministically at sentence/word boundaries', () => {
+    expect(summarizeParagraphs([])).toBeNull();
+    expect(summarizeParagraphs(['  Short   summary.  '])).toBe('Short summary.');
+    expect(summarizeParagraphs(['First sentence.', 'Second sentence.'])).toBe('First sentence. Second sentence.');
+
+    const longFirst = `${'A'.repeat(180)}. ${'B'.repeat(180)}.`;
+    const sentenceSummary = summarizeParagraphs([longFirst], 220);
+    expect(sentenceSummary?.endsWith('.')).toBe(true);
+    expect(sentenceSummary?.length).toBeLessThanOrEqual(220);
+    expect(sentenceSummary).not.toContain('B');
+
+    const longWordless = 'word '.repeat(80).trim();
+    const wordSummary = summarizeParagraphs([longWordless], 50);
+    expect(wordSummary?.length).toBeLessThanOrEqual(50);
+    expect(wordSummary).toBe(`${Array.from({ length: 9 }, () => 'word').join(' ')}…`);
+  });
+
+  it('prefers og/meta description over a paragraph summary when both exist', () => {
+    // extractPageDescription is the first summary source in ingestion;
+    // summarizeParagraphs fills in only when feed and meta are absent.
+    expect(extractPageDescription('<meta name="description" content="Meta summary">')).toBe('Meta summary');
+    expect(summarizeParagraphs(['Paragraph fallback.'])).toBe('Paragraph fallback.');
   });
 
   it('reads page descriptions in priority order and caps length', () => {

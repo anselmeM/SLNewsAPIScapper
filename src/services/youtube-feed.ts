@@ -15,6 +15,7 @@ export interface ParsedVideo {
   publishedAtSource: PubDateSource;
   publishedAtRaw: string | null;
   category: string[];
+  isShort: boolean;
 }
 
 export function parseYouTubeAtomFeed(
@@ -64,6 +65,7 @@ export function parseYouTubeAtomFeed(
       publishedAtSource: published.source,
       publishedAtRaw: published.raw,
       category: defaultCategory,
+      isShort: linkHref.includes('/shorts/'),
     });
   });
 

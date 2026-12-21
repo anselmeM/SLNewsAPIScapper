@@ -46,6 +46,7 @@ const SUMMARY: IngestionRunSummary = {
       channels_failed: 0,
       channels_skipped: 0,
       ingested: 0,
+      updated: 0,
       skipped: 0,
       errors: 0,
     },

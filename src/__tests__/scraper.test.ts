@@ -75,6 +75,7 @@ const EXISTING_ARTICLE_SELECT = {
   description: true,
   category: true,
   topics: true,
+  teams: true,
   createdAt: true,
   source: true,
   paragraphs: true,
@@ -174,6 +175,7 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
     description: 'Existing description',
     category: ['News'],
     topics: ['news'],
+    teams: [],
     createdAt: new Date('2020-01-01T00:00:00.000Z'),
     source: 'The Sierra Leone Telegraph',
     paragraphs: ['Existing body paragraph.'],
@@ -323,7 +325,7 @@ describe('runSierraLeoneIngestion', () => {
         [FEED_URLS[0]]: [
           {
             link,
-            title: 'Corrected Headline',
+            title: 'Leone Stars Corrected Headline',
             content: `<p>${feedParagraph}</p>`,
             categories: ['Politics'],
           },
@@ -352,14 +354,40 @@ describe('runSierraLeoneIngestion', () => {
     expect(update).toHaveBeenCalledWith({
       where: { id: 70 },
       data: expect.objectContaining({
-        title: 'Corrected Headline',
+        title: 'Leone Stars Corrected Headline',
         description: feedParagraph,
         paragraphs: [feedParagraph],
         contentSource: 'feed',
         contentAttempts: 0,
+        teams: ['team:leone-stars'],
         lastContentAttemptAt: expect.any(Date),
       }),
     });
+  });
+
+  it('stores derived subject tags on newly ingested articles', async () => {
+    const link = `${ARTICLE_PREFIX}leone-stars`;
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Leone Stars Win Opening AFCON Qualifier',
+            content: '<p>Match report paragraph long enough to be stored as content.</p>',
+            categories: ['Sports'],
+          },
+        ],
+      })(url);
+    });
+
+    const { upsert } = await articleMocks();
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.teams).toEqual(['league:afcon', 'team:leone-stars']);
+    expect(create.topics).toEqual(['sports']);
   });
 
   it('caps article-page image fetches at 10 across all feeds in one run', async () => {

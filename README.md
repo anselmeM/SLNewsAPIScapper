@@ -197,12 +197,13 @@ The migration runs as part of the normal deploy (`prisma migrate deploy`), needs
 - **Per-host pacing and bounded concurrency.** `SCRAPER_REQUEST_DELAY_MS` (default 1000 ms) spaces request starts to the same host inside the retry client; `SCRAPER_CONCURRENCY` (default 2) bounds concurrent article-page processing within a feed and concurrent video channels. Live dedupe ordering across feeds stays sequential (first publisher wins).
 - **Graceful run deadline.** `INGESTION_DEADLINE_MS` (default 45 minutes) is a wall-clock budget for the whole cycle. Once it is reached, no new article source, sitemap page/item, or video channel is started; in-flight work is allowed to finish and the run exits cleanly. Pending work resumes on the next hourly run — it is a graceful stop, not a hard cancellation.
 - **Batched dedupe.** Each feed does one `article.findMany` link lookup and each video channel one `video.findMany` videoId lookup, instead of one query per item; the sitemap walk keeps one in-memory set of known links.
-- **One page fetch per new article.** Paragraphs and `og:image` are extracted from the same article-page request; an image already present in the feed HTML is preferred and skips the page fetch entirely. Existing articles only get the cheap inline metadata backfill (image page fetches remain capped at 10 per run within 60 s).
+- **One page fetch per new article.** Paragraphs and `og:image` are extracted from the same article-page request; an image already present in the feed HTML is preferred and skips the page fetch entirely. Existing articles only get the cheap inline metadata backfill plus brief recent-story refreshes (image page fetches remain capped at 10 per run within 60 s); when feed and meta summaries are absent, a deterministic first-sentence/word-boundary summary of extracted paragraphs (max 300 chars) is stored.
+- **Video refresh and persisted subject tags.** Each channel's latest Atom entries refresh changed title, description, thumbnail, channel, category, `topics`, `teams` and `isShort` flags without touching the original publication date; new videos are created with `topics`/`teams`/`isShort`. Subject tags (`teams`: follow ids such as `team:leone-stars`, `league:afcon`) are stored on articles and videos at ingest, and `/v1/news`, `/v1/videos` and legacy `/api/news` prefer the persisted tags with a derivation fallback for rows awaiting backfill.
 - **Sitemap convergence.** The walk keeps its 20-page and 50-ingest-per-run caps and now stops after 2 consecutive fully-known pages. `404`/`410` is treated as the normal end of the sitemap; any other failure logs an error and stops the walk (it no longer pretends the sitemap ended).
 - **User agent.** Defaults to the existing browser-like Chrome UA; set `SCRAPER_USER_AGENT` to a descriptive bot identifier without changing scraping behaviour.
 - **Pinned, proxy-free outbound fetches.** Feed, sitemap, article-page and image URLs are checked for loopback/private/link-local/metadata hosts (including IPv4-mapped IPv6 forms, expanded or hex) and then fetched through an agent whose DNS lookup validates every answer and pins the socket to the checked address. Ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` settings are deliberately ignored (`proxy: false`): a proxy would resolve the feed-controlled hostname itself and bypass that validation. Redirects are followed manually (max 5 hops) and every `Location` is re-validated before the next request, so a redirect to a private literal is rejected before any connection. Use direct egress; a proxy-aware fetch path would need its own destination validation.
 
-**Known limitations:** URL canonicalization is unchanged (scheme/`www`/AMP variants can still create duplicate rows); existing video rows are still skipped rather than refreshed; sitemap archive rows start with an empty `category` (topics derive from categories, so they stay `other`/empty until tagged) and recently seen rows refresh headline/summary/feed body only when the stored body came from the feed (page bodies are preserved).
+**Known limitations:** URL canonicalization is unchanged (scheme/`www`/AMP variants can still create duplicate rows); only the latest Atom entries per video channel are refreshed (videos pushed out of the feed are not revisited); sitemap archive rows start with an empty `category` (topics derive from categories, so they stay `other`/empty until tagged) and recently seen rows refresh headline/summary/feed body only when the stored body came from the feed (page bodies are preserved).
 
 ## Data quality and provenance
 
@@ -222,35 +223,35 @@ Every stored date and body records **why** it has the value it does, so bad publ
 
 **Monitoring counters.** `/api/stats` (and `/v1/stats`) include `articles.missing_date`, `articles.empty_content` (rows whose `contentSource` is `empty` or the legacy `summary`) and `videos.missing_date`. Articles and videos also have an `updatedAt` timestamp now.
 
-**Canonical topics.** Publisher tags stay in `category` for backward compatibility; ingestion also derives normalized `topics` slugs (`politics`, `business`, `sports`, `health`, `education`, `justice`, `culture`, `environment`, `technology`, `world`, `opinion`, `society`, `religion`, `news`, `other`) via `src/config/taxonomy.ts`. `/v1/news`, `/v1/videos`, `/api/news` and `/api/videos` accept an optional `topic` filter (`400` for unknown names), and `/v1` payloads include `topics`. Existing rows start with an empty list after the `20261221140000_taxonomy_topics` migration; run `npm run topics:backfill` once after deploying it (safe to rerun; `-- --dry-run` previews counts).
+**Canonical topics and subject tags.** Publisher tags stay in `category` for backward compatibility; ingestion also derives normalized `topics` slugs (`politics`, `business`, `sports`, `health`, `education`, `justice`, `culture`, `environment`, `technology`, `world`, `opinion`, `society`, `religion`, `news`, `other`) via `src/config/taxonomy.ts` and persists derived `teams` follow ids. `/v1/news`, `/v1/videos`, `/api/news` and `/api/videos` accept an optional `topic` filter (`400` for unknown names); `/v1` payloads include `topics` and `teams`, and `/v1/videos` adds `is_short`. Existing rows start with empty arrays after the `20261221140000_taxonomy_topics` / `20261221150000_teams_and_video_refresh` migrations; run `npm run enrichment:backfill` once after deploying (alias `topics:backfill`; idempotent; `-- --dry-run` previews counts).
 
-**Known gaps:** legacy rows keep `contentSource: null` and an assumed `published` date source (there is no historical re-parse/backfill, so pre-existing undated rows are still served by `/v1` until re-ingested); existing video rows are skipped and not retro-repaired; undated rows are hidden from `/v1` rather than moved to a quarantine table; there is no admin tooling for provenance review/repair; and date accuracy still depends on publisher markup.
+**Known gaps:** legacy rows keep `contentSource: null` and an assumed `published` date source (there is no historical re-parse/backfill, so pre-existing undated rows are still served by `/v1` until re-ingested); existing videos pushed out of a channel's latest Atom window are not retro-repaired and video transcripts/captions are not ingested; undated rows are hidden from `/v1` rather than moved to a quarantine table; there is no admin tooling for provenance review/repair; and date accuracy still depends on publisher markup.
 
 ## Scripts
 
-| Command                     | Purpose                                                                                      |
-| --------------------------- | -------------------------------------------------------------------------------------------- |
-| `npm run build`             | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                                 |
-| `npm run dev`               | Start the API with watch/reload (`tsx watch src/server.ts`)                                  |
-| `npm run dev:all`           | Run ingestion once, then start the API (`tsx src/index.ts`)                                  |
-| `npm start`                 | Start the compiled API (`node dist/server.js`)                                               |
-| `npm run scrape`            | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                       |
-| `npm run sources:check`     | Validate configured feeds, channels, sitemaps and news selectors ([docs](docs/SOURCES.md))   |
-| `npm run topics:backfill`   | Recompute canonical `topics` from stored `category` rows (batch, idempotent; `-- --dry-run`) |
-| `npm test`                  | Run the Vitest unit suite once (`vitest run`)                                                |
-| `npm run test:coverage`     | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)                 |
-| `npm run typecheck`         | Typecheck the project (`tsc --noEmit`)                                                       |
-| `npm run lint`              | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)                 |
-| `npm run lint:oxlint`       | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                      |
-| `npm run lint:fix`          | oxlint `--fix` followed by Prettier `--write`                                                |
-| `npm run format`            | Prettier write on `src/`                                                                     |
-| `npm run db:push`           | Push the Prisma schema without migrations (local/dev only)                                   |
-| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`)                                         |
-| `npm run db:baseline`       | Mark the baseline migration as applied (existing databases only)                             |
-| `npm run keys:create`       | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`)     |
-| `npm run keys:list`         | List customer keys, scopes, status and today's request count                                 |
-| `npm run keys:revoke`       | Revoke a customer key (`-- --id <n>`)                                                        |
-| `npm run test:integration`  | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                          |
+| Command                       | Purpose                                                                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run build`               | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                                                                     |
+| `npm run dev`                 | Start the API with watch/reload (`tsx watch src/server.ts`)                                                                      |
+| `npm run dev:all`             | Run ingestion once, then start the API (`tsx src/index.ts`)                                                                      |
+| `npm start`                   | Start the compiled API (`node dist/server.js`)                                                                                   |
+| `npm run scrape`              | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                                                           |
+| `npm run sources:check`       | Validate configured feeds, channels, sitemaps and news selectors ([docs](docs/SOURCES.md))                                       |
+| `npm run enrichment:backfill` | Recompute canonical `topics` and persisted `teams` from stored rows (batch, idempotent; `-- --dry-run`); alias `topics:backfill` |
+| `npm test`                    | Run the Vitest unit suite once (`vitest run`)                                                                                    |
+| `npm run test:coverage`       | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)                                                     |
+| `npm run typecheck`           | Typecheck the project (`tsc --noEmit`)                                                                                           |
+| `npm run lint`                | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)                                                     |
+| `npm run lint:oxlint`         | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                                                          |
+| `npm run lint:fix`            | oxlint `--fix` followed by Prettier `--write`                                                                                    |
+| `npm run format`              | Prettier write on `src/`                                                                                                         |
+| `npm run db:push`             | Push the Prisma schema without migrations (local/dev only)                                                                       |
+| `npm run db:migrate:deploy`   | Apply committed migrations (`prisma migrate deploy`)                                                                             |
+| `npm run db:baseline`         | Mark the baseline migration as applied (existing databases only)                                                                 |
+| `npm run keys:create`         | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`)                                         |
+| `npm run keys:list`           | List customer keys, scopes, status and today's request count                                                                     |
+| `npm run keys:revoke`         | Revoke a customer key (`-- --id <n>`)                                                                                            |
+| `npm run test:integration`    | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                                                              |
 
 ## Testing
 

@@ -6,7 +6,8 @@ import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
 import logger from '../../logger.js';
 import type { DedupeIndex } from '../dedupe.js';
-import { extractArticleParagraphs } from './content.js';
+import { extractArticleParagraphs, summarizeParagraphs } from './content.js';
+import { tagsForText } from '../team-tags.js';
 import {
   conditionalHeaders,
   createIngestionCacheState,
@@ -119,7 +120,7 @@ async function ingestSitemapUrl(
       logger.info({ url, title }, 'Skipping sitemap story that duplicates a recent story from another source');
       return false;
     }
-    const description =
+    const metaDescription =
       page$('meta[property="og:description"]').attr('content') ||
       page$('meta[name="description"]').attr('content') ||
       '';
@@ -132,6 +133,7 @@ async function ingestSitemapUrl(
       '';
     const published = parsePublishedDate(pubDateRaw);
     const paragraphs = extractArticleParagraphs(html, source.contentSelector).filter((text) => text.length > 40);
+    const description = (metaDescription || summarizeParagraphs(paragraphs) || '').slice(0, 500);
     // No body found means an empty row, never a fabricated summary paragraph.
     const contentSource = paragraphs.length > 0 ? 'page' : 'empty';
     const contentAttempts = contentSource === 'empty' ? 1 : 0;
@@ -146,9 +148,10 @@ async function ingestSitemapUrl(
         pubDateSource: published.source,
         pubDateRaw: published.raw,
         author: author.slice(0, 200),
-        description: description.slice(0, 500),
+        description,
         category: [],
         topics: [],
+        teams: tagsForText(title.slice(0, 500), description),
         imageUrl,
         paragraphs,
         contentSource,

@@ -299,6 +299,8 @@ describe('GET /v1/videos', () => {
       source: 'AYV News Sierra Leone',
       category: ['National', 'Economy'],
       topics: [],
+      teams: [],
+      is_short: false,
       url: 'https://www.youtube.com/watch?v=3f4Y2N4w1bY',
       thumbnail_url: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
       published_at: mockVideos[0].publishedAt.toISOString(),

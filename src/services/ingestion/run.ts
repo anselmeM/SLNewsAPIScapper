@@ -51,6 +51,7 @@ function emptyPhases(): IngestionPhasesSummary {
       channels_failed: 0,
       channels_skipped: 0,
       ingested: 0,
+      updated: 0,
       skipped: 0,
       errors: 0,
     },
@@ -233,6 +234,7 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
         channels_failed: videoResult.channelsFailed,
         channels_skipped: videoResult.channelsSkipped,
         ingested: videoResult.totalIngested,
+        updated: videoResult.totalUpdated,
         skipped: videoResult.totalSkipped,
         errors: videoResult.totalErrors,
       };

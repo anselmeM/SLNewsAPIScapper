@@ -183,6 +183,17 @@ export function extractArticleParagraphs(html: string, selector: string): string
   return extractFallbackParagraphs(html);
 }
 
+export function summarizeParagraphs(paragraphs: readonly string[], maxLength = 300): string | null {
+  const joined = normalizeParagraph(paragraphs.join(' '));
+  if (!joined) return null;
+  if (joined.length <= maxLength) return joined;
+  const slice = joined.slice(0, maxLength - 1);
+  const boundary = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (boundary >= Math.floor(maxLength * 0.5)) return slice.slice(0, boundary + 1).trim();
+  const space = slice.lastIndexOf(' ');
+  return `${(space > 0 ? slice.slice(0, space) : slice).trim()}…`;
+}
+
 /** True when the configured selector yields at least one non-empty paragraph. */
 export function selectorHasParagraphs(html: string, selector: string): boolean {
   const $ = cheerio.load(html);

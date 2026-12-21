@@ -114,12 +114,12 @@ router.get('/', async (req: Request, res: Response) => {
     // Authenticated data: shared caches must not serve it. `s-maxage` would only
     // apply to shared caches, which `private` excludes, so it is intentionally absent.
     res.set('Cache-Control', 'private, max-age=300');
-    // The sync consumer uses this full-text surface, not `/v1/news`, so the
-    // subject tags have to be derived here as well as there.
+    // The sync consumer uses this full-text surface, not `/v1/news`; expose
+    // the persisted subject tags with a derivation fallback for legacy rows.
     res.json(
       articles.map((article) => ({
         ...article,
-        teams: tagsForText(article.title, article.description),
+        teams: article.teams?.length ? article.teams : tagsForText(article.title, article.description),
       })),
     );
   } catch (error) {
