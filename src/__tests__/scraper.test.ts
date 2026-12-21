@@ -49,6 +49,8 @@ const FEED_URLS = [
   'https://thecalabashnewspaper.com/feed',
   'https://ayvnews.com/feed',
   'https://cocorioko.net/feed',
+  'https://footballsierraleone.com/feed/',
+  'https://moped.gov.sl/feed/',
 ];
 const TELEGRAPH_SITEMAP_PAGE = (page: number) =>
   `https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-${page}.xml`;
@@ -443,7 +445,7 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
-    // 84 candidates in one run (12 items x 7 feeds), but only 10 page fetches.
+    // 108 candidates in one run (12 items x 9 feeds), but only 10 page fetches.
     expect(articlePageCalls()).toHaveLength(10);
     // One batch per source; no per-item findUnique.
     const batchCalls = findMany.mock.calls.filter(([args]) => {
@@ -832,7 +834,7 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
     expect(summary.status).toBe('partial');
-    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, succeeded: 0, failed: 7 });
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, succeeded: 0, failed: 9 });
     expect(summary.phases.videos).toMatchObject({ channels_attempted: 8, channels_succeeded: 8, channels_failed: 0 });
     expect(upsert).not.toHaveBeenCalled();
 
@@ -863,7 +865,7 @@ describe('runSierraLeoneIngestion', () => {
     const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
 
     expect(summary.status).toBe('failed');
-    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, failed: 7 });
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, failed: 9 });
     expect(summary.phases.videos).toMatchObject({
       channels_attempted: 8,
       channels_succeeded: 0,
@@ -950,8 +952,8 @@ describe('runSierraLeoneIngestion', () => {
     expect(summary.duration_ms).toBeGreaterThanOrEqual(0);
     expect(summary.phases.feeds).toMatchObject({
       status: 'ok',
-      attempted: 7,
-      succeeded: 7,
+      attempted: 9,
+      succeeded: 9,
       failed: 0,
       skipped: 0,
       created: 1,
@@ -1042,8 +1044,8 @@ describe('runSierraLeoneIngestion', () => {
     );
     expect(summary.phases.feeds).toMatchObject({
       status: 'ok',
-      attempted: 7,
-      succeeded: 7,
+      attempted: 9,
+      succeeded: 9,
       failed: 0,
       not_modified: 1,
       created: 0,

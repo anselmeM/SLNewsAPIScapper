@@ -21,13 +21,26 @@ runs the same command and fails on regressions.
 
 ## Current configured sources
 
-News feeds (7): The Sierra Leone Telegraph, Politico SL, Concord Times,
-Sierraloaded, The Calabash, AYV News, Cocorioko.
+News feeds (9): The Sierra Leone Telegraph, Politico SL, Concord Times,
+Sierraloaded, The Calabash, AYV News, Cocorioko, Football Sierra Leone (sports,
+added 2026-12-21), and MoPED (Ministry of Planning and Economic Development,
+official government source, added 2026-12-21).
 Video channels (8): AYV Media Empire, AYV News, SLBC News, Sierraloaded TV,
 WI YONE BLOG MEDIA SL, Wi Yard, Komon-Tok, Vickie Remoe.
 Sitemaps (1): The Sierra Leone Telegraph numbered post sitemap.
 
-**Awoko** (`https://awokonewspapersl.com/feed`) is deliberately not configured:
+The 2026-12-21 live `npm run sources:check` passed all configured feeds,
+channels and the sitemap. Selector updates from that check:
+Politico SL (encoded relative feed links + `.entry-content p`), Concord Times
+(`.td-post-content p`), The Calabash (Elementor/Newspaper `.tdb-block-inner > div`
+paragraphs). Politico SL's newest feed item is dated June 2026, so its feed is
+reachable but stale — watch it before relying on it for fresh coverage.
+
+**Considered, not configured:** `statehouse.gov.sl/feed` is active (official
+Office of the President releases) but article bodies are embedded PDFs with no
+HTML paragraphs; `moe.gov.sl/feed` (Ministry of Energy) likewise has no body
+paragraphs in the article HTML. Add them only after PDF/attachment extraction
+exists. Awoko (`https://awokonewspapersl.com/feed`) stays deliberately absent:
 it answers a Cloudflare challenge (HTTP 403) to server-side clients. Only add
 it back if there is an official feed/partner endpoint or permission — do not
 add Cloudflare-bypass code.

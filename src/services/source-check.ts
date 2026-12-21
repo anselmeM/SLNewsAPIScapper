@@ -6,7 +6,8 @@ import { USER_AGENT, fetchWithRetry } from '../utils/http.js';
 import { mapWithConcurrency } from '../utils/concurrency.js';
 import { parseYouTubeAtomFeed } from './youtube-feed.js';
 import { parseSitemapEntries } from './ingestion/sitemap-parser.js';
-import { selectorHasParagraphs } from './ingestion/content.js';
+import { extractRealLink, selectorHasParagraphs } from './ingestion/content.js';
+import { parsePublishedDate } from '../utils/dates.js';
 
 export type SourceCheckKind = 'news' | 'video' | 'sitemap';
 
@@ -70,6 +71,18 @@ function latestIsoFromValues(values: unknown[]): string | null {
   return max === null ? null : new Date(max).toISOString();
 }
 
+function latestPublishedIsoFromValues(values: unknown[]): string | null {
+  let max: number | null = null;
+  for (const value of values) {
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    const parsed = parsePublishedDate(String(value));
+    if (parsed.source === 'missing') continue;
+    const time = parsed.date.getTime();
+    if (max === null || time > max) max = time;
+  }
+  return max === null ? null : new Date(max).toISOString();
+}
+
 async function checkNewsSource(
   source: NewsSourceConfig,
   options: SourceCheckOptions,
@@ -81,14 +94,15 @@ async function checkNewsSource(
     const response = await fetcher(source.feedUrl, options.timeoutMs);
     const feed = await parser.parseString(String(response.data));
     const items = feed.items ?? [];
-    const latest = latestIsoFromValues(items.flatMap((item) => [item.isoDate, item.pubDate]));
+    const latest = latestPublishedIsoFromValues(items.flatMap((item) => [item.isoDate, item.pubDate]));
     let selectorOk: boolean | null = null;
     let error: string | undefined;
 
     if (items.length === 0) {
       error = 'feed returned no items';
     } else if (options.checkSample !== false) {
-      const sampleLink = items.find((item) => typeof item.link === 'string' && item.link.trim())?.link?.trim();
+      const rawSampleLink = items.find((item) => typeof item.link === 'string' && item.link.trim())?.link?.trim();
+      const sampleLink = rawSampleLink ? extractRealLink(rawSampleLink) : '';
       if (!sampleLink) {
         selectorOk = false;
         error = 'feed items have no sample link to verify the content selector';

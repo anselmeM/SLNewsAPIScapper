@@ -1,6 +1,6 @@
 # Sierra Leone News API Scraper
 
-Aggregates articles from Sierra Leone's top news outlets — **The Sierra Leone Telegraph**, **Politico SL**, and **Concord Times** — via RSS feeds and sitemaps, ingests news videos from broadcaster channels, stores everything in PostgreSQL, and serves it through a REST API.
+Aggregates articles from Sierra Leone outlets — **The Sierra Leone Telegraph**, **Politico SL**, **Concord Times**, **Sierraloaded**, **The Calabash**, **AYV News**, **Cocorioko**, **Football Sierra Leone** and **MoPED** — via RSS feeds and sitemaps, ingests news videos from broadcaster channels, stores everything in PostgreSQL, and serves it through a REST API.
 
 Two API surfaces are exposed:
 
