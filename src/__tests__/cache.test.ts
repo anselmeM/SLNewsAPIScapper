@@ -95,6 +95,32 @@ describe('ingestion cache state', () => {
     );
   });
 
+  it('prunes validators and sitemap cursors for removed sources/pages', async () => {
+    const { activeValidatorUrls, createIngestionCacheState, pruneIngestionCache } =
+      await import('../services/ingestion/cache.js');
+    const { SIERRA_LEONE_SOURCES } = await import('../config/sources.js');
+    const { SIERRA_LEONE_SITEMAP_SOURCES, SITEMAP_MAX_PAGES } = await import('../config/sitemap-sources.js');
+    const feedUrl = SIERRA_LEONE_SOURCES[0].feedUrl;
+    const activeSitemap = SIERRA_LEONE_SITEMAP_SOURCES[0];
+    const activePage = `${activeSitemap.baseUrl}1.xml`;
+    const extraPage = `${activeSitemap.baseUrl}${SITEMAP_MAX_PAGES + 1}.xml`;
+    const cache = createIngestionCacheState();
+    cache.validators[feedUrl] = { etag: '"feed"', lastModified: null };
+    cache.validators[activePage] = { etag: '"page1"', lastModified: null };
+    cache.validators['https://removed.example/feed'] = { etag: '"old"', lastModified: null };
+    cache.validators[extraPage] = { etag: '"beyond"', lastModified: null };
+    cache.sitemaps[activeSitemap.name] = { newest_lastmod: null, archive_page: 2, archive_complete: false };
+    cache.sitemaps['Removed Sitemap'] = { newest_lastmod: null, archive_page: 1, archive_complete: false };
+
+    expect(activeValidatorUrls().has(feedUrl)).toBe(true);
+    expect(activeValidatorUrls().has(activePage)).toBe(true);
+    expect(activeValidatorUrls().has(extraPage)).toBe(false);
+
+    expect(pruneIngestionCache(cache)).toBe(3);
+    expect(Object.keys(cache.validators).sort()).toEqual([activePage, feedUrl].sort());
+    expect(Object.keys(cache.sitemaps)).toEqual([activeSitemap.name]);
+  });
+
   it('builds conditional headers and remembers or clears validators', async () => {
     const { conditionalHeaders, createIngestionCacheState, rememberValidator } =
       await import('../services/ingestion/cache.js');

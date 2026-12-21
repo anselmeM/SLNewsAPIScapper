@@ -7,6 +7,8 @@ export interface SitemapSourceConfig {
   contentSelector: string;
 }
 
+export const SITEMAP_MAX_PAGES = 20;
+
 /**
  * Outlets with a numbered WordPress post sitemap. The Telegraph RSS feed only
  * exposes ~10 recent items, so its sitemap is the archive backfill source.

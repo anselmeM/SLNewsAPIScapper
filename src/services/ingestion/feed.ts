@@ -93,6 +93,7 @@ async function loadExisting(links: string[]): Promise<Map<string, ExistingArticl
       topics: true,
       teams: true,
       createdAt: true,
+      archivedAt: true,
       source: true,
       paragraphs: true,
       contentSource: true,
@@ -111,8 +112,9 @@ async function updateExistingArticle(
   context: IngestionRunContext,
   contentRepairs: ContentRepairContext,
 ): Promise<boolean> {
-  // Fill only metadata that is still missing, using the feed item we already
-  // fetched. Existing values are never overwritten.
+  // Soft-archived rows are operator takedowns: keep the row as dedupe memory
+  // and never mutate or resurrect it from a feed.
+  if (existing.archivedAt) return false;
   const updateData: Record<string, unknown> = {};
 
   if (!existing.imageUrl) {

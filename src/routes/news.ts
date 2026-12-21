@@ -163,7 +163,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       where: { id: articleId },
     });
 
-    if (!article) return res.status(404).json({ error: 'Article not found' });
+    if (!article || article.archivedAt) return res.status(404).json({ error: 'Article not found' });
     res.set('Cache-Control', 'private, max-age=3600');
     res.json(article);
   } catch (error) {

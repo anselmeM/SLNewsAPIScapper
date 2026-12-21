@@ -139,6 +139,26 @@ describe('backfillImages', () => {
     );
   });
 
+  it('never scans soft-archived rows for image enrichment', async () => {
+    mocks.count.mockResolvedValue(0);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ imageUrl: null, archivedAt: null }),
+    });
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ imageUrl: null, archivedAt: null }),
+      }),
+    );
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ archivedAt: null }),
+      }),
+    );
+  });
+
   it('clears an unsafe revalidated image instead of leaving it stored', async () => {
     mocks.count.mockResolvedValue(0);
     mocks.findMany.mockImplementation((args: { where: { imageUrl?: unknown } }) => {

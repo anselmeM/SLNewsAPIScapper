@@ -107,6 +107,7 @@ const EXISTING_VIDEO_SELECT = {
   topics: true,
   teams: true,
   isShort: true,
+  archivedAt: true,
 };
 
 describe('video-scraper', () => {
@@ -290,6 +291,31 @@ describe('video-scraper', () => {
       expect(result.skipped).toBe(1);
       expect(videoMocks().upsert).not.toHaveBeenCalled();
       expect(videoMocks().update).not.toHaveBeenCalled();
+    });
+
+    it('skips a soft-archived existing video without refreshing it', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+      videoMocks().findMany.mockResolvedValueOnce([
+        {
+          videoId: '3f4Y2N4w1bY',
+          title: 'Old title',
+          description: null,
+          thumbnailUrl: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
+          channelId: 'UC6L0-X7Vb7iK2fN5iW6gZ0Q',
+          channelTitle: 'AYV News',
+          category: ['National'],
+          topics: [],
+          teams: [],
+          isShort: false,
+          archivedAt: new Date('2026-12-01T00:00:00.000Z'),
+        },
+      ]);
+
+      const result = await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(result).toMatchObject({ ingested: 0, updated: 0, skipped: 1, errors: 0 });
+      expect(videoMocks().update).not.toHaveBeenCalled();
+      expect(videoMocks().upsert).not.toHaveBeenCalled();
     });
 
     it('refreshes metadata and subject tags for existing videos when the feed changes', async () => {

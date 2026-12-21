@@ -2,9 +2,13 @@ import { prisma } from '../../db.js';
 import { DedupeIndex } from '../dedupe.js';
 import logger from '../../logger.js';
 import { runSierraLeoneVideoIngestion } from '../video-scraper.js';
+import { pruneSourceHealth } from '../source-health.js';
 import { loadSourceHealth, saveSourceHealth } from '../source-health-store.js';
+import { cleanupOldUsage } from '../housekeeping.js';
+import { SIERRA_LEONE_SOURCES } from '../../config/sources.js';
+import { SIERRA_LEONE_VIDEO_SOURCES } from '../../config/video-sources.js';
 import { backfillImages, repairMissingContent } from './backfill.js';
-import { loadIngestionCache, saveIngestionCache } from './cache.js';
+import { loadIngestionCache, pruneIngestionCache, saveIngestionCache } from './cache.js';
 import { ingestFeeds } from './feed.js';
 import { INGESTION_LEASE_GRACE_MS, acquireIngestionLease, releaseIngestionLease } from './run-lease.js';
 import { scrapeTelegraphFromSitemap } from './sitemap.js';
@@ -135,6 +139,10 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
     };
 
     await loadSourceHealth();
+    pruneSourceHealth(
+      SIERRA_LEONE_SOURCES.map((source) => source.name),
+      SIERRA_LEONE_VIDEO_SOURCES.map((source) => source.name),
+    );
     const cache = await loadIngestionCache();
     let fatalError: unknown;
 
@@ -248,6 +256,15 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
         };
       }
 
+      try {
+        const cleanup = await cleanupOldUsage();
+        if (cleanup.deleted > 0) {
+          logger.info(cleanup, 'Pruned old API key usage counters');
+        }
+      } catch (cleanupError) {
+        logger.warn({ error: cleanupError }, 'Operational housekeeping failed; continuing');
+      }
+
       logger.info('Full Ingestion Cycle Complete');
     } catch (error) {
       fatalError = error;
@@ -256,6 +273,7 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       // Persist even when a later phase throws so this run's backoff and cache
       // progress are not lost.
       await saveSourceHealth();
+      pruneIngestionCache(cache);
       await saveIngestionCache(cache);
     }
 

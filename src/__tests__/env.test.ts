@@ -130,15 +130,20 @@ describe('validateRuntimeEnv', () => {
     expect(result).toEqual({ errors: [], warnings: [] });
   });
 
-  it('warns about invalid scraper pacing tunables', () => {
+  it('warns about invalid scraper pacing and retention tunables', () => {
     const result = validateRuntimeEnv(
-      validProductionEnv({ SCRAPER_REQUEST_DELAY_MS: '-5', SCRAPER_CONCURRENCY: '0.5' }),
+      validProductionEnv({
+        SCRAPER_REQUEST_DELAY_MS: '-5',
+        SCRAPER_CONCURRENCY: '0.5',
+        API_KEY_USAGE_RETENTION_DAYS: '-1',
+      }),
     );
 
     expect(result.errors).toEqual([]);
-    expect(result.warnings).toHaveLength(2);
+    expect(result.warnings).toHaveLength(3);
     expect(result.warnings.some((warning) => warning.includes('SCRAPER_REQUEST_DELAY_MS'))).toBe(true);
     expect(result.warnings.some((warning) => warning.includes('SCRAPER_CONCURRENCY'))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes('API_KEY_USAGE_RETENTION_DAYS'))).toBe(true);
   });
 
   it('warns about a malformed or non-http ALERT_WEBHOOK_URL instead of failing boot', () => {

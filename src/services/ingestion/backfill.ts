@@ -27,6 +27,7 @@ export async function backfillImages(deadlineAt: number): Promise<ImageBackfillS
   const startedAt = Date.now();
   const missingWhere = {
     imageUrl: null,
+    archivedAt: null,
     createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
   };
   const missingTotal = await prisma.article.count({ where: missingWhere });
@@ -58,6 +59,7 @@ export async function backfillImages(deadlineAt: number): Promise<ImageBackfillS
   const stale = await prisma.article.findMany({
     where: {
       imageUrl: { not: null },
+      archivedAt: null,
       createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
     },
     orderBy: { createdAt: 'desc' },
@@ -131,6 +133,7 @@ export async function repairMissingContent(context: ContentRepairContext): Promi
       where: {
         contentSource: { in: ['empty', 'summary'] },
         contentAttempts: { lt: MAX_CONTENT_ATTEMPTS },
+        archivedAt: null,
       },
       orderBy: { createdAt: 'asc' },
       take: MAX_CONTENT_REPAIRS_PER_RUN,

@@ -35,6 +35,9 @@ model Article {
   contentAttempts      Int       @default(0)
   lastContentAttemptAt DateTime?
   source               String
+  // Operator takedown/soft archive: hidden from all APIs but kept for dedupe/IDs.
+  archivedAt           DateTime?
+  archiveReason        String?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @default(now()) @updatedAt
 
@@ -47,6 +50,7 @@ model Article {
   @@index([category], type: Gin)
   @@index([topics], type: Gin)
   @@index([teams], type: Gin)
+  @@index([archivedAt])
 }
 
 model Video {
@@ -65,8 +69,11 @@ model Video {
   category          String[]
   topics            String[] @default([])
   teams             String[] @default([])
-  isShort           Boolean  @default(false)
-  createdAt         DateTime @default(now())
+  isShort           Boolean   @default(false)
+  // Operator takedown/soft archive: hidden from all APIs but kept for dedupe/IDs.
+  archivedAt        DateTime?
+  archiveReason     String?
+  createdAt         DateTime  @default(now())
   updatedAt         DateTime @default(now()) @updatedAt
 
   @@index([publishedAt])
@@ -77,6 +84,7 @@ model Video {
   @@index([category], type: Gin)
   @@index([topics], type: Gin)
   @@index([teams], type: Gin)
+  @@index([archivedAt])
 }
 
 // Customer API keys (sellable-product credential model).

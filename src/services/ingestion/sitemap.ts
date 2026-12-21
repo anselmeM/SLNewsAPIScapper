@@ -1,6 +1,10 @@
 import * as cheerio from 'cheerio';
 import { prisma } from '../../db.js';
-import { SIERRA_LEONE_SITEMAP_SOURCES, type SitemapSourceConfig } from '../../config/sitemap-sources.js';
+import {
+  SIERRA_LEONE_SITEMAP_SOURCES,
+  SITEMAP_MAX_PAGES,
+  type SitemapSourceConfig,
+} from '../../config/sitemap-sources.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
@@ -19,7 +23,6 @@ import { parseSitemapEntries, type SitemapEntry } from './sitemap-parser.js';
 
 export { parseSitemapEntries, parseSitemapUrls, type SitemapEntry } from './sitemap-parser.js';
 
-const SITEMAP_MAX_PAGES = 20;
 const SITEMAP_MAX_INGEST_PER_RUN = 50;
 const SITEMAP_KNOWN_PAGES_BEFORE_STOP = 2;
 const SITEMAP_ARCHIVE_PAGES_PER_RUN = 3;

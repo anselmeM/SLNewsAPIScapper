@@ -78,6 +78,8 @@ export function buildArticleWhere(
   filters: ParsedListFilters,
   { source, validSources, excludeMissingDate, cursor }: ArticleWhereOptions = {},
 ): ArticleWhereResult {
+  // Soft-archived rows stay for dedupe/IDs but never appear in API lists.
+  where.archivedAt = null;
   // Sellable feeds hide rows whose published date could not be parsed; the
   // legacy/internal surface includes them.
   if (excludeMissingDate) where.pubDateSource = { not: 'missing' };
@@ -145,6 +147,8 @@ export function buildVideoWhere(
   filters: ParsedListFilters,
   { channel, excludeMissingDate, cursor }: VideoWhereOptions = {},
 ): VideoWhereResult {
+  // Soft-archived rows stay for dedupe/IDs but never appear in API lists.
+  where.archivedAt = null;
   if (excludeMissingDate) where.publishedAtSource = { not: 'missing' };
 
   if (channel) {

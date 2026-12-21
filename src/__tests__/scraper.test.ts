@@ -15,7 +15,9 @@ vi.mock('../db.js', () => ({
     video: {
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({ id: 1 }),
+      update: vi.fn().mockResolvedValue({ id: 1 }),
     },
+    apiKeyUsage: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
     runtimeState: {
       upsert: vi.fn().mockResolvedValue({}),
       findUnique: vi.fn().mockResolvedValue(null),
@@ -77,6 +79,7 @@ const EXISTING_ARTICLE_SELECT = {
   topics: true,
   teams: true,
   createdAt: true,
+  archivedAt: true,
   source: true,
   paragraphs: true,
   contentSource: true,
@@ -85,7 +88,7 @@ const EXISTING_ARTICLE_SELECT = {
 
 /** The bounded repair sweep query. */
 const REPAIR_SWEEP_QUERY = {
-  where: { contentSource: { in: ['empty', 'summary'] }, contentAttempts: { lt: 3 } },
+  where: { contentSource: { in: ['empty', 'summary'] }, contentAttempts: { lt: 3 }, archivedAt: null },
   orderBy: { createdAt: 'asc' },
   take: 5,
   select: { id: true, link: true, source: true },
@@ -177,6 +180,7 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
     topics: ['news'],
     teams: [],
     createdAt: new Date('2020-01-01T00:00:00.000Z'),
+    archivedAt: null,
     source: 'The Sierra Leone Telegraph',
     paragraphs: ['Existing body paragraph.'],
     contentSource: 'page',
@@ -305,6 +309,45 @@ describe('runSierraLeoneIngestion', () => {
       description: 'Existing description',
       category: ['Old Category'],
       topics: ['other'],
+    });
+    findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(articlePageCalls()).toHaveLength(0);
+  });
+
+  it('does not mutate or resurrect a soft-archived existing article', async () => {
+    const link = `${ARTICLE_PREFIX}archived`;
+    mockHttp((url) => {
+      if (url === link)
+        return '<html><body><div class="entry-content"><p>New page body paragraph.</p></div></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Changed Headline About Leone Stars',
+            content: '<p>Changed feed body paragraph long enough to refresh.</p>',
+          },
+        ],
+      })(url);
+    });
+
+    const { findMany, update, upsert } = await articleMocks();
+    const row = existingRow({
+      id: 80,
+      link,
+      title: 'Old title',
+      description: null,
+      imageUrl: null,
+      category: ['News'],
+      paragraphs: [],
+      contentSource: 'empty',
+      createdAt: new Date(),
+      archivedAt: new Date(),
     });
     findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
 

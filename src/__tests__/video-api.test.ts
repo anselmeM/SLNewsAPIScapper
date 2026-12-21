@@ -383,9 +383,18 @@ describe('GET /v1/videos', () => {
     const legacyRes = await app.get('/api/videos').set('Authorization', 'Bearer test-key-123');
     expect(legacyRes.status).toBe(200);
     const apiArgs = mockFindMany.mock.calls[0][0];
-    expect(apiArgs.where).toEqual({});
+    expect(apiArgs.where).toEqual({ archivedAt: null });
     expect(apiArgs.where.publishedAtSource).toBeUndefined();
     expect(mockCount.mock.calls[0][0].where.publishedAtSource).toBeUndefined();
+  });
+
+  it('returns 404 for a soft-archived video', async () => {
+    const findUnique = prisma.video.findUnique as ReturnType<typeof vi.fn>;
+    findUnique.mockResolvedValueOnce({ id: 1, videoId: 'archivedVid', archivedAt: new Date() });
+
+    const res = await app.get('/api/videos/1').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(404);
   });
 
   it('returns a bootstrap cursor from page mode when more results exist', async () => {

@@ -29,6 +29,20 @@ describe('source health backoff', () => {
     expect(sourceHealthSnapshot(t0)[0].nextAttemptAt - t0).toBe(60 * 60_000);
   });
 
+  it('prunes health entries for sources removed from configuration', async () => {
+    const { pruneSourceHealth } = await import('../services/source-health.js');
+    recordSourceFailure('News A', new Error('down'), 1_000, 'news');
+    recordSourceFailure('Removed News', new Error('down'), 1_000, 'news');
+    recordSourceSuccess('Video A', 1_000, 'video');
+    recordSourceSuccess('Removed Video', 1_000, 'video');
+
+    expect(pruneSourceHealth(['News A'], ['Video A'])).toBe(2);
+    expect(sourceHealthSnapshot().map((entry) => `${entry.kind}:${entry.source}`)).toEqual([
+      'news:News A',
+      'video:Video A',
+    ]);
+  });
+
   it('keeps news feeds and video channels with the same name separate', () => {
     const t0 = 1_000_000;
     recordSourceFailure('AYV News', new Error('feed down'), t0, 'news');
