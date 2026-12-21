@@ -4,7 +4,7 @@ Aggregates articles from Sierra Leone's top news outlets — **The Sierra Leone 
 
 Two API surfaces are exposed:
 
-- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date.
+- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date. Anonymous app readers use the public read-only aliases `/v1/public/news` and `/v1/public/videos` (same metadata-only payloads, still under the global rate limiter).
 - **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
 
 ## Stack
@@ -34,7 +34,7 @@ The API listens on `PORT` (default `3000`). For a throwaway local database you c
 
 ## API
 
-Every `/api/*` and `/v1/*` data route requires an API credential in the `Authorization` header:
+Except for the public read-only feeds (`/v1/public/news`, `/v1/public/videos`), every `/api/*` and `/v1/*` data route requires an API credential in the `Authorization` header:
 
 ```http
 Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
@@ -42,24 +42,26 @@ Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 
 Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
-| Method | Endpoint           | Auth                     | Description                                                                                                                    |
-| ------ | ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/`                | Public                   | Service metadata and endpoint list                                                                                             |
-| GET    | `/api/news`        | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
-| GET    | `/api/news/:id`    | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
-| GET    | `/api/videos`      | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
-| GET    | `/api/videos/:id`  | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
-| POST   | `/api/videos/sync` | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
-| GET    | `/api/stats`       | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness and data-quality counters                                                         |
-| GET    | `/api/health`      | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
-| GET    | `/api/ready`       | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
-| GET    | `/v1/news`         | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
-| GET    | `/v1/videos`       | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
-| GET    | `/v1/stats`        | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
-| GET    | `/docs`            | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
-| GET    | `/v1/docs`         | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
+| Method | Endpoint            | Auth                     | Description                                                                                                                    |
+| ------ | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/`                 | Public                   | Service metadata and endpoint list                                                                                             |
+| GET    | `/api/news`         | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
+| GET    | `/api/news/:id`     | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
+| GET    | `/api/videos`       | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
+| GET    | `/api/videos/:id`   | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
+| POST   | `/api/videos/sync`  | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
+| GET    | `/api/stats`        | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness and data-quality counters                                                         |
+| GET    | `/api/health`       | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
+| GET    | `/api/ready`        | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
+| GET    | `/v1/news`          | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
+| GET    | `/v1/videos`        | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
+| GET    | `/v1/stats`         | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
+| GET    | `/v1/public/news`   | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)               |
+| GET    | `/v1/public/videos` | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                          |
+| GET    | `/docs`             | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
+| GET    | `/v1/docs`          | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
 
-Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`) need no credentials. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
+Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/public/news`, `/v1/public/videos`) need no credentials. The public feeds are summary-only aliases of the `/v1` feeds and stay under the global rate limiter. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
 
 ### API keys and scopes
 

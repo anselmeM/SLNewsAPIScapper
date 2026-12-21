@@ -198,6 +198,29 @@ describe('OpenAPI spec', () => {
     expect(spec.paths?.['/v1/news']?.get).toBeDefined();
   });
 
+  it('documents the public read-only feeds without auth requirements', async () => {
+    const { swaggerSpec } = await import('../config/swagger.js');
+    const spec = swaggerSpec as {
+      paths?: Record<
+        string,
+        { get?: { description?: string; security?: unknown[]; responses?: Record<string, unknown> } }
+      >;
+    };
+
+    for (const [publicPath, sourcePath] of [
+      ['/v1/public/news', '/v1/news'],
+      ['/v1/public/videos', '/v1/videos'],
+    ] as const) {
+      const operation = spec.paths?.[publicPath]?.get;
+      expect(operation).toBeDefined();
+      expect(operation?.security).toEqual([]);
+      expect(operation?.description).toContain('no credential required');
+      expect(operation?.responses?.['401']).toBeUndefined();
+      expect(operation?.responses?.['403']).toBeUndefined();
+      expect(spec.paths?.[sourcePath]?.get).toBeDefined();
+    }
+  });
+
   it('prefers the TypeScript route sources and falls back to compiled JavaScript', async () => {
     const { resolveApiGlobs } = await import('../config/swagger.js');
 
