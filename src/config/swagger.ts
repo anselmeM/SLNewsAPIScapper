@@ -63,7 +63,7 @@ const AUTH_NOTE = `Authentication: ${AUTH_DESCRIPTION}`;
 type OperationDocs = {
   description?: string;
   summary?: string;
-  security?: unknown;
+  security?: Array<Record<string, string[]>>;
   responses?: Record<string, unknown>;
 };
 const specPaths = (swaggerSpec as { paths?: Record<string, { get?: OperationDocs }> }).paths ?? {};
@@ -76,22 +76,34 @@ for (const path of ['/api/news', '/v1/news']) {
 
 // Public read-only aliases of the v1 feeds (no credential required). They are
 // cloned from the authenticated operations so payload schemas stay in sync,
-// with `security: []` overriding the global bearerAuth requirement and the
-// auth-only error responses removed.
+// with `security: []` overriding the source operation's bearerAuth requirement
+// and the auth-only error responses removed. The routers are mounted without
+// auth middleware at these paths, so any Authorization header is ignored.
 const PUBLIC_FEEDS = [
-  { publicPath: '/v1/public/news', sourcePath: '/v1/news', summary: 'List news articles (public read-only feed)' },
-  { publicPath: '/v1/public/videos', sourcePath: '/v1/videos', summary: 'List news videos (public read-only feed)' },
+  {
+    publicPath: '/v1/public/news',
+    sourcePath: '/v1/news',
+    summary: 'List news articles (public read-only feed)',
+    description:
+      'Public read-only feed — no credential required. Same summary-only article contract and query parameters ' +
+      'as /v1/news; the global rate limiter applies and any Authorization header is ignored.',
+  },
+  {
+    publicPath: '/v1/public/videos',
+    sourcePath: '/v1/videos',
+    summary: 'List news videos (public read-only feed)',
+    description:
+      'Public read-only feed — no credential required. Same video metadata and playback URL contract and query ' +
+      'parameters as /v1/videos; the global rate limiter applies and any Authorization header is ignored.',
+  },
 ] as const;
 
-for (const { publicPath, sourcePath, summary } of PUBLIC_FEEDS) {
+for (const { publicPath, sourcePath, summary, description } of PUBLIC_FEEDS) {
   const source = specPaths[sourcePath]?.get;
   if (!source) continue;
   const publicGet = structuredClone(source);
   publicGet.summary = summary;
-  publicGet.description =
-    `Public read-only feed — no credential required. Same summary-only payload as ${sourcePath}; ` +
-    'the global rate limiter still applies, and authentication is optional (used only for app features ' +
-    'such as saved stories, likes and follows).';
+  publicGet.description = description;
   publicGet.security = [];
   if (publicGet.responses) {
     delete publicGet.responses['401'];

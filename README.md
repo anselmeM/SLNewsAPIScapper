@@ -40,7 +40,7 @@ Except for the public read-only feeds (`/v1/public/news`, `/v1/public/videos`), 
 Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 ```
 
-Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
+Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
 | Method | Endpoint            | Auth                     | Description                                                                                                                    |
 | ------ | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -128,7 +128,7 @@ External alerting is not wired up in this repo (no Sentry/OTel/Prometheus), so h
 
 ### Pagination
 
-`/v1/news` and `/v1/videos` support two mutually exclusive pagination modes:
+`/v1/news` and `/v1/videos` (and their public read-only aliases `/v1/public/news` and `/v1/public/videos`) support two mutually exclusive pagination modes:
 
 - **Page-based (default).** `?page=2&page_size=50`. `meta` contains `page`, `page_size`, an exact `total`, `has_more`, and a `next_cursor` (a keyset position for the last row when `has_more` is true, otherwise `null`).
 - **Cursor-based (keyset).** `?page_size=50&cursor=<opaque>`. Passing `page` and `cursor` together returns `400`. Cursor mode skips the `COUNT(*)`: `meta.page` and `meta.total` are `null`, `meta.page_size` is echoed, `meta.has_more` reports whether more rows exist, and `meta.next_cursor` is the cursor for the next page (`null` on the last page).
@@ -162,7 +162,7 @@ The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned S
 ### Rate limiting
 
 - **100 requests / 15 minutes** per caller by default.
-- Keyed by the caller's **bearer token** (SHA-256 hashed — raw credentials are never stored or logged), falling back to the **client IP**.
+- Keyed by the **client IP** (IPv6 normalised to the `/64` subnet). The limiter runs before authentication and ignores `Authorization`, so invented bearer values cannot mint fresh budgets; per-credential quotas are not applied.
 - Configurable with `RATE_LIMIT_MAX` and `RATE_LIMIT_WINDOW_MS`.
 - `TRUST_PROXY_HOPS` (default `1`) tells Express how many reverse-proxy hops to trust for `X-Forwarded-For`; Render terminates TLS in front of the app, so `1` is correct there.
 - Exceeding the limit returns `429` with `Retry-After` and `RateLimit-*` headers.
@@ -171,7 +171,7 @@ The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned S
 
 ### Caching and CORS
 
-Authenticated data responses use `Cache-Control: private` so intermediary caches cannot serve one caller's data to another. CORS exposes `X-Total-Count` plus the `RateLimit-*` and `Retry-After` headers so browser clients can read pagination and throttle state.
+Data responses (authenticated routes and the public read-only feeds) use `Cache-Control: private` so intermediary caches cannot serve one caller's data to another. CORS exposes `X-Total-Count` plus the `RateLimit-*` and `Retry-After` headers so browser clients can read pagination and throttle state.
 
 ### Search indexes
 

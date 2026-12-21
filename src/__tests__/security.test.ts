@@ -200,24 +200,30 @@ describe('OpenAPI spec', () => {
 
   it('documents the public read-only feeds without auth requirements', async () => {
     const { swaggerSpec } = await import('../config/swagger.js');
-    const spec = swaggerSpec as {
-      paths?: Record<
-        string,
-        { get?: { description?: string; security?: unknown[]; responses?: Record<string, unknown> } }
-      >;
+    type OperationWithDocs = {
+      description?: string;
+      security?: unknown[];
+      parameters?: unknown;
+      responses?: Record<string, unknown>;
     };
+    const spec = swaggerSpec as { paths?: Record<string, { get?: OperationWithDocs }> };
 
     for (const [publicPath, sourcePath] of [
       ['/v1/public/news', '/v1/news'],
       ['/v1/public/videos', '/v1/videos'],
     ] as const) {
       const operation = spec.paths?.[publicPath]?.get;
+      const source = spec.paths?.[sourcePath]?.get;
       expect(operation).toBeDefined();
+      expect(source).toBeDefined();
       expect(operation?.security).toEqual([]);
       expect(operation?.description).toContain('no credential required');
       expect(operation?.responses?.['401']).toBeUndefined();
       expect(operation?.responses?.['403']).toBeUndefined();
-      expect(spec.paths?.[sourcePath]?.get).toBeDefined();
+      expect(operation?.parameters).toEqual(source?.parameters);
+      expect(operation?.responses?.['200']).toEqual(source?.responses?.['200']);
+      expect(source?.security).toEqual([{ bearerAuth: [] }]);
+      expect(source?.responses?.['401']).toBeDefined();
     }
   });
 
