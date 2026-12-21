@@ -4,6 +4,7 @@ import type { Express } from 'express';
 import { prisma } from '../db.js';
 import { encodeCursor } from '../utils/pagination.js';
 import { runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
+import { loadSourceHealth, saveSourceHealth } from '../services/source-health-store.js';
 import { __resetVideoSyncState } from '../routes/videos.js';
 
 vi.mock('../db.js', () => ({
@@ -33,6 +34,11 @@ vi.mock('../services/video-scraper.js', () => ({
     totalSkipped: 1,
     totalErrors: 0,
   }),
+}));
+
+vi.mock('../services/source-health-store.js', () => ({
+  loadSourceHealth: vi.fn().mockResolvedValue(undefined),
+  saveSourceHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 const mockVideos = [
@@ -73,6 +79,8 @@ beforeEach(() => {
   __resetVideoSyncState();
   delete process.env.VIDEO_SYNC_COOLDOWN_MS;
   vi.mocked(runSierraLeoneVideoIngestion).mockClear();
+  vi.mocked(loadSourceHealth).mockClear();
+  vi.mocked(saveSourceHealth).mockClear();
 });
 
 describe('GET /api/videos', () => {
@@ -206,6 +214,20 @@ describe('POST /api/videos/sync', () => {
       totalSkipped: 1,
       totalErrors: 0,
     });
+  });
+
+  it('loads persisted source health before manual sync and saves it afterwards', async () => {
+    const res = await app.post('/api/videos/sync').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(200);
+    expect(loadSourceHealth).toHaveBeenCalledTimes(1);
+    expect(saveSourceHealth).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(loadSourceHealth).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(runSierraLeoneVideoIngestion).mock.invocationCallOrder[0],
+    );
+    expect(vi.mocked(saveSourceHealth).mock.invocationCallOrder[0]).toBeGreaterThan(
+      vi.mocked(runSierraLeoneVideoIngestion).mock.invocationCallOrder[0],
+    );
   });
 
   it('returns 409 while a sync is already in flight', async () => {
