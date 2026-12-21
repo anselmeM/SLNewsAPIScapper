@@ -26,6 +26,28 @@ export interface RetryOptions {
    * attempt starts; each attempt's axios timeout is also capped to the time left.
    */
   deadlineMs?: number;
+  /**
+   * Treat HTTP 304 as a successful response instead of throwing. Callers using
+   * conditional GET inspect `response.status === 304` and skip re-parsing.
+   */
+  acceptNotModified?: boolean;
+}
+
+/** Reads a response header from axios Headers or a plain object (case-insensitive). */
+export function responseHeader(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const record = headers as Record<string, unknown> & { get?: (headerName: string) => unknown };
+  let raw: unknown;
+  if (typeof record.get === 'function') raw = record.get(name);
+  if (raw === undefined || raw === null) {
+    const wanted = name.toLowerCase();
+    const key = Object.keys(record).find((candidate) => candidate.toLowerCase() === wanted);
+    if (key !== undefined) raw = record[key];
+  }
+  if (Array.isArray(raw)) raw = raw[0];
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  return value === '' ? null : value;
 }
 
 /**
@@ -117,8 +139,14 @@ export async function fetchWithRetry(
   // Feed-controlled URLs must not reach internal addresses (sync guard: blocks
   // loopback/private literals and local hostnames before any network I/O).
   assertSafeFetchUrl(url);
-  const { retries, deadlineMs } =
-    typeof retryOptions === 'number' ? { retries: retryOptions, deadlineMs: undefined } : retryOptions;
+  const { retries, deadlineMs, acceptNotModified } =
+    typeof retryOptions === 'number'
+      ? { retries: retryOptions, deadlineMs: undefined, acceptNotModified: false }
+      : {
+          retries: retryOptions.retries,
+          deadlineMs: retryOptions.deadlineMs,
+          acceptNotModified: retryOptions.acceptNotModified === true,
+        };
   const maxAttempts = Math.max(1, Math.floor(retries ?? MAX_RETRIES));
 
   let lastError: unknown;
@@ -145,7 +173,7 @@ export async function fetchWithRetry(
       // Redirects are followed manually so every Location is validated before
       // the next request; the safe redirect helper owns the 5-hop limit.
       maxRedirects: 0,
-      validateStatus: isOkOrRedirectStatus,
+      validateStatus: (status: number) => isOkOrRedirectStatus(status) || (acceptNotModified && status === 304),
     };
     if (remainingMs !== undefined) {
       const configuredTimeout = attemptOptions.timeout;

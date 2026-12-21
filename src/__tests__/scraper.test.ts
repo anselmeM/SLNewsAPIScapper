@@ -139,13 +139,16 @@ function baseRoutes(feeds: Partial<Record<string, TestFeedItem[]>> = {}) {
   };
 }
 
-function mockHttp(handler: (url: string) => string | Error | undefined) {
+type MockHttpResult = string | Error | { data?: string; status?: number; headers?: Record<string, string> };
+
+function mockHttp(handler: (url: string) => MockHttpResult | undefined) {
   const axiosGet = axios.get as Mock;
   axiosGet.mockImplementation(async (url: string) => {
     const result = handler(String(url));
     if (result === undefined) throw new Error(`Unexpected HTTP request: ${url}`);
     if (result instanceof Error) throw result;
-    return { data: result, status: 200, headers: {} };
+    if (typeof result === 'string') return { data: result, status: 200, headers: {} };
+    return { data: result.data ?? '', status: result.status ?? 200, headers: result.headers ?? {} };
   });
 }
 
@@ -654,7 +657,7 @@ describe('runSierraLeoneIngestion', () => {
     expect(create.pubDate).toEqual(new Date('2026-09-01T10:00:00Z'));
   });
 
-  it('stops the sitemap walk after two consecutive fully-known pages', async () => {
+  it('stops the recent sitemap walk after two known pages and resumes archive at the next page', async () => {
     const known = ['a', 'b', 'c', 'd'].map((slug) => `${ARTICLE_PREFIX}${slug}`);
     mockHttp((url) => {
       if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([known[0], known[1]]);
@@ -669,10 +672,12 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
-    // Pages 1 and 2 are fully known -> stop before touching page 3.
+    // Pages 1 and 2 are fully known so the recent walk converges; the archive
+    // cursor then inspects the next untouched page (3) once.
     expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(1))).toHaveLength(1);
     expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(2))).toHaveLength(1);
-    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(3));
+    expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(3))).toHaveLength(1);
+    // The unknown archive article fetch fails in this fixture, so nothing is created.
     expect(upsert).not.toHaveBeenCalled();
   });
 
@@ -919,6 +924,117 @@ describe('runSierraLeoneIngestion', () => {
     expect(persistedRun.create.value.status).toBe('ok');
   });
 
+  it('sends conditional feed headers and skips parsing on 304', async () => {
+    const { prisma } = await import('../db.js');
+    const findUnique = prisma.runtimeState.findUnique as Mock;
+    findUnique.mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache'
+        ? Promise.resolve({
+            value: {
+              validators: {
+                [FEED_URLS[0]]: { etag: '"feed-v1"', lastModified: 'Wed, 21 Oct 2026 07:28:00 GMT' },
+              },
+              sitemaps: {},
+            },
+          })
+        : Promise.resolve(null),
+    );
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) return { status: 304, data: '' };
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const feedCall = (axios.get as Mock).mock.calls.find(([url]) => url === FEED_URLS[0]);
+    expect(feedCall?.[1]).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'If-None-Match': '"feed-v1"',
+          'If-Modified-Since': 'Wed, 21 Oct 2026 07:28:00 GMT',
+        }),
+      }),
+    );
+    expect(summary.phases.feeds).toMatchObject({
+      status: 'ok',
+      attempted: 7,
+      succeeded: 7,
+      failed: 0,
+      not_modified: 1,
+      created: 0,
+    });
+  });
+
+  it('remembers feed validators returned by a 200 response', async () => {
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) {
+        return { data: rssXml([]), headers: { etag: '"feed-v2"', 'last-modified': 'Thu, 22 Oct 2026 00:00:00 GMT' } };
+      }
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const cacheCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+    );
+    expect(cacheCall?.[0]).toEqual(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          value: expect.objectContaining({
+            validators: expect.objectContaining({
+              [FEED_URLS[0]]: { etag: '"feed-v2"', lastModified: 'Thu, 22 Oct 2026 00:00:00 GMT' },
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('uses sitemap conditional headers and resumes the persisted archive cursor', async () => {
+    const page4 = TELEGRAPH_SITEMAP_PAGE(4);
+    const cache = {
+      validators: { [TELEGRAPH_SITEMAP_PAGE(1)]: { etag: '"sm-v1"', lastModified: null } },
+      sitemaps: {
+        'The Sierra Leone Telegraph': { newest_lastmod: null, archive_page: 4, archive_complete: false },
+      },
+    };
+    const { prisma } = await import('../db.js');
+    (prisma.runtimeState.findUnique as Mock).mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache' ? Promise.resolve({ value: cache }) : Promise.resolve(null),
+    );
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return { status: 304, data: '' };
+      if (url === page4) return sitemapXml([]);
+      if (url.startsWith('https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-')) return httpError(404);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const page1Call = (axios.get as Mock).mock.calls.find(([url]) => url === TELEGRAPH_SITEMAP_PAGE(1));
+    expect(page1Call?.[1]).toEqual(
+      expect.objectContaining({ headers: expect.objectContaining({ 'If-None-Match': '"sm-v1"' }) }),
+    );
+    expect(httpCalls()).toContain(page4);
+    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(2));
+    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(3));
+
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const cacheCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+    );
+    expect(cacheCall).toBeDefined();
+    const saved = (cacheCall as [{ create: { value: typeof cache } }])[0].create.value;
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toEqual({ etag: '"sm-v1"', lastModified: null });
+    expect(saved.sitemaps['The Sierra Leone Telegraph']).toMatchObject({ archive_page: 4, archive_complete: true });
+  });
+
   it('handles individual article ingestion errors without aborting the run', async () => {
     const link = `${ARTICLE_PREFIX}13`;
     const feedParagraph = 'C'.repeat(60);
@@ -957,5 +1073,21 @@ describe('parseSitemapUrls', () => {
   it('returns an empty array for XML without URLs', async () => {
     const { parseSitemapUrls } = await import('../services/scraper.js');
     expect(parseSitemapUrls('<urlset></urlset>')).toEqual([]);
+  });
+
+  it('parses sitemap entries with optional lastmod timestamps', async () => {
+    const { parseSitemapEntries } = await import('../services/ingestion/sitemap.js');
+    const entries = parseSitemapEntries(
+      `<urlset>
+        <url><loc>https://example.com/a</loc><lastmod>2026-09-01T10:00:00Z</lastmod></url>
+        <url><loc>https://example.com/b</loc></url>
+        <url><loc>https://example.com/c</loc><lastmod>not-a-date</lastmod></url>
+      </urlset>`,
+    );
+    expect(entries).toEqual([
+      { loc: 'https://example.com/a', lastmod: Date.parse('2026-09-01T10:00:00Z') },
+      { loc: 'https://example.com/b', lastmod: null },
+      { loc: 'https://example.com/c', lastmod: null },
+    ]);
   });
 });

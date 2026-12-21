@@ -60,6 +60,7 @@ export interface FeedPassResult {
   succeeded: number;
   failed: number;
   skipped: number;
+  not_modified: number;
   created: number;
   updated: number;
   failed_items: number;
@@ -81,6 +82,7 @@ export interface FeedPhaseSummary {
   succeeded: number;
   failed: number;
   skipped: number;
+  not_modified: number;
   created: number;
   updated: number;
   failed_items: number;
