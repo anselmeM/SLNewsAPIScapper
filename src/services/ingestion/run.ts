@@ -5,6 +5,7 @@ import { runSierraLeoneVideoIngestion } from '../video-scraper.js';
 import { backfillImages, repairMissingContent } from './backfill.js';
 import { ingestFeeds } from './feed.js';
 import { scrapeTelegraphFromSitemap } from './sitemap.js';
+import { loadSourceHealth, saveSourceHealth } from '../source-health-store.js';
 import type { IngestionOptions, IngestionRunContext } from './types.js';
 
 const DEFAULT_INGESTION_DEADLINE_MS = 45 * 60 * 1000;
@@ -42,19 +43,25 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}) {
   });
   const dedupeIndex = new DedupeIndex(recentStories);
 
-  await ingestFeeds(context, dedupeIndex);
+  await loadSourceHealth();
+  try {
+    await ingestFeeds(context, dedupeIndex);
 
-  logger.info('Article Ingestion Cycle Complete');
+    logger.info('Article Ingestion Cycle Complete');
 
-  // Bounded sweep for rows stored without a body that this run's feeds did not see.
-  await repairMissingContent(context.contentRepairs);
-  if (!options.skipImageBackfill) await backfillImages(deadlineAt);
+    // Bounded sweep for rows stored without a body that this run's feeds did not see.
+    await repairMissingContent(context.contentRepairs);
+    if (!options.skipImageBackfill) await backfillImages(deadlineAt);
 
-  // Sitemap fallback: catch articles the RSS feed may have missed.
-  await scrapeTelegraphFromSitemap(deadlineAt);
+    // Sitemap fallback: catch articles the RSS feed may have missed.
+    await scrapeTelegraphFromSitemap(deadlineAt);
 
-  // Video feeds: ingest latest video broadcasts & shorts.
-  await runSierraLeoneVideoIngestion(deadlineAt);
+    // Video feeds: ingest latest video broadcasts & shorts.
+    await runSierraLeoneVideoIngestion(deadlineAt);
 
-  logger.info('Full Ingestion Cycle Complete');
+    logger.info('Full Ingestion Cycle Complete');
+  } finally {
+    // Persist even when a later phase throws so this run's backoff is not lost.
+    await saveSourceHealth();
+  }
 }

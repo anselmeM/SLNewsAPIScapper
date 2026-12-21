@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { parseYouTubeAtomFeed, syncYouTubeChannel, runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
 import { prisma } from '../db.js';
+import { __resetSourceHealth, sourceHealthSnapshot } from '../services/source-health.js';
 
 vi.mock('../db.js', () => ({
   prisma: {
@@ -96,6 +97,7 @@ function videoMocks() {
 describe('video-scraper', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetSourceHealth();
     (axios.get as Mock).mockReset();
     const { findMany, upsert } = videoMocks();
     findMany.mockReset().mockResolvedValue([]);
@@ -264,6 +266,24 @@ describe('video-scraper', () => {
 
       expect(result.errors).toBe(1);
       expect(result.ingested).toBe(0);
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({
+          source: 'Failing Channel',
+          kind: 'video',
+          failures: 1,
+          lastError: expect.any(String),
+        }),
+      );
+    });
+
+    it('records successful video channels separately from news sources', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+
+      await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({ source: 'AYV News Sierra Leone', kind: 'video', failures: 0 }),
+      );
     });
   });
 

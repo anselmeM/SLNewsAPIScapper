@@ -16,6 +16,10 @@ vi.mock('../db.js', () => ({
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({ id: 1 }),
     },
+    runtimeState: {
+      upsert: vi.fn().mockResolvedValue({}),
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
     $executeRawUnsafe: vi.fn().mockResolvedValue(0),
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
   },
@@ -208,6 +212,9 @@ beforeEach(async () => {
   mocks.upsert.mockReset().mockResolvedValue({ id: 1 });
   mocks.videoFindMany.mockReset().mockResolvedValue([]);
   mocks.videoUpsert.mockReset().mockResolvedValue({ id: 1 });
+  const { prisma } = await import('../db.js');
+  (prisma.runtimeState.findUnique as Mock).mockReset().mockResolvedValue(null);
+  (prisma.runtimeState.upsert as Mock).mockReset().mockResolvedValue({});
 });
 
 describe('runSierraLeoneIngestion', () => {
@@ -744,6 +751,22 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toBeUndefined();
     expect(upsert).not.toHaveBeenCalled();
+
+    // The failed feed's health snapshot is still persisted for the next run.
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    expect(runtimeUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { key: 'source_health' },
+        create: expect.objectContaining({ key: 'source_health' }),
+      }),
+    );
+    const persisted = runtimeUpsert.mock.calls[0][0] as {
+      create: { value: { sources: Array<{ source: string; failures: number }> } };
+    };
+    expect(persisted.create.value.sources).toContainEqual(
+      expect.objectContaining({ source: 'The Sierra Leone Telegraph', kind: 'news', failures: 1 }),
+    );
   });
 
   it('handles individual article ingestion errors without aborting the run', async () => {

@@ -5,6 +5,7 @@ import { normalizeArticleUrl } from '../utils/url.js';
 import { toWatchUrl } from '../utils/videoUrl.js';
 import { parsePublishedDate, PubDateSource } from '../utils/dates.js';
 import { fetchWithRetry, USER_AGENT, sleep } from '../utils/http.js';
+import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
 import logger from '../logger.js';
 
 export interface ParsedVideo {
@@ -97,6 +98,7 @@ export async function syncYouTubeChannel(
     );
 
     const videos = parseYouTubeAtomFeed(String(data), source.category);
+    recordSourceSuccess(source.name, Date.now(), 'video');
     logger.info({ channel: source.name, count: videos.length }, 'Found videos in YouTube feed');
 
     // One batched lookup for the whole channel instead of a findUnique per video.
@@ -145,6 +147,7 @@ export async function syncYouTubeChannel(
     }
   } catch (feedError) {
     errors++;
+    recordSourceFailure(source.name, feedError, Date.now(), 'video');
     logger.error({ channel: source.name, error: feedError }, 'Failed to fetch YouTube feed');
   }
 

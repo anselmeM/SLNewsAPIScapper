@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../db.js';
 import logger from '../logger.js';
 import { positiveIntFromEnv, runtimeMetrics } from '../observability.js';
-import { sourceHealthSnapshot } from '../services/source-health.js';
+import { getSourceHealthSnapshot } from '../services/source-health-store.js';
 import { acknowledgeImageBackfill, imageBackfillSnapshot } from '../services/image-metrics.js';
 import { getRuntimeState, putRuntimeState } from '../services/runtime-state.js';
 
@@ -142,8 +142,13 @@ router.get('/', async (_req: Request, res: Response) => {
  *       200:
  *         description: Health of each feed seen by the worker
  */
-router.get('/sources', (_req: Request, res: Response) => {
-  res.json({ updated_at: new Date().toISOString(), sources: sourceHealthSnapshot() });
+router.get('/sources', async (_req: Request, res: Response) => {
+  try {
+    res.json(await getSourceHealthSnapshot());
+  } catch (error) {
+    logger.error(error, 'Failed to read source health');
+    res.status(500).json({ error: 'Failed to read source health' });
+  }
 });
 
 /**

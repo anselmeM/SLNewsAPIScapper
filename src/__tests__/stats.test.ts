@@ -15,6 +15,10 @@ vi.mock('../db.js', () => ({
       groupBy: vi.fn(),
       findFirst: vi.fn(),
     },
+    runtimeState: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({}),
+    },
     $queryRaw: vi.fn(),
     $disconnect: vi.fn(),
   },
@@ -26,6 +30,8 @@ const articleFindFirst = prisma.article.findFirst as ReturnType<typeof vi.fn>;
 const videoCount = prisma.video.count as ReturnType<typeof vi.fn>;
 const videoGroupBy = prisma.video.groupBy as ReturnType<typeof vi.fn>;
 const videoFindFirst = prisma.video.findFirst as ReturnType<typeof vi.fn>;
+const runtimeStateFindUnique = (prisma as unknown as { runtimeState: { findUnique: ReturnType<typeof vi.fn> } })
+  .runtimeState.findUnique;
 
 const originalApiKey = process.env.API_KEY;
 const originalNodeEnv = process.env.NODE_ENV;
@@ -48,6 +54,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runtimeStateFindUnique.mockReset().mockResolvedValue(null);
 
   articleIngestedAt = new Date(Date.now() - 60_000);
   videoIngestedAt = new Date(Date.now() - 120_000);
@@ -189,6 +196,60 @@ describe('GET /api/stats', () => {
     } finally {
       delete process.env.FRESHNESS_MAX_AGE_MS;
     }
+  });
+});
+
+describe('GET /api/stats/sources', () => {
+  it('returns the persisted source health snapshot written by the worker', async () => {
+    const updatedAt = new Date().toISOString();
+    const nextAttemptAt = Date.now() + 60_000;
+    runtimeStateFindUnique.mockResolvedValueOnce({
+      value: {
+        updated_at: updatedAt,
+        sources: [
+          {
+            source: 'AYV News',
+            kind: 'video',
+            failures: 1,
+            lastSuccessAt: null,
+            lastFailureAt: Date.now(),
+            lastError: 'feed down',
+            nextAttemptAt,
+          },
+          {
+            source: 'Politico SL',
+            kind: 'news',
+            failures: 0,
+            lastSuccessAt: Date.now(),
+            lastFailureAt: null,
+            lastError: null,
+            nextAttemptAt: 0,
+          },
+        ],
+      },
+    });
+
+    const res = await app.get('/api/stats/sources').set(AUTH);
+
+    expect(res.status).toBe(200);
+    expect(res.body.updated_at).toBe(updatedAt);
+    expect(res.body.sources).toEqual([
+      expect.objectContaining({ source: 'AYV News', kind: 'video', skip: true }),
+      expect.objectContaining({ source: 'Politico SL', kind: 'news', skip: false }),
+    ]);
+  });
+
+  it('falls back to an empty in-memory snapshot when nothing is persisted', async () => {
+    const res = await app.get('/api/stats/sources').set(AUTH);
+
+    expect(res.status).toBe(200);
+    expect(res.body.sources).toEqual([]);
+    expect(Number.isNaN(Date.parse(res.body.updated_at))).toBe(false);
+  });
+
+  it('requires authentication', async () => {
+    const res = await app.get('/api/stats/sources');
+    expect(res.status).toBe(401);
   });
 });
 

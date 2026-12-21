@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   __resetSourceHealth,
+  exportSourceHealth,
+  importSourceHealth,
+  normalizeSourceHealthEntries,
   recordSourceFailure,
   recordSourceSuccess,
   shouldSkipSource,
@@ -24,5 +27,59 @@ describe('source health backoff', () => {
     const t0 = 1_000_000;
     for (let i = 0; i < 10; i += 1) recordSourceFailure('Awoko', new Error('down'), t0);
     expect(sourceHealthSnapshot(t0)[0].nextAttemptAt - t0).toBe(60 * 60_000);
+  });
+
+  it('keeps news feeds and video channels with the same name separate', () => {
+    const t0 = 1_000_000;
+    recordSourceFailure('AYV News', new Error('feed down'), t0, 'news');
+    recordSourceSuccess('AYV News', t0, 'video');
+
+    expect(shouldSkipSource('AYV News', t0 + 1_000, 'news')).toBe(true);
+    expect(shouldSkipSource('AYV News', t0 + 1_000, 'video')).toBe(false);
+    expect(sourceHealthSnapshot(t0)).toHaveLength(2);
+  });
+
+  it('round-trips a snapshot through export/import', () => {
+    const t0 = 1_000_000;
+    recordSourceFailure('Concord Times', new Error('503'), t0);
+    recordSourceSuccess('Politico SL', t0);
+
+    const exported = exportSourceHealth();
+    __resetSourceHealth();
+    expect(shouldSkipSource('Concord Times', t0 + 1_000)).toBe(false);
+
+    importSourceHealth(exported);
+    expect(shouldSkipSource('Concord Times', t0 + 1_000)).toBe(true);
+    expect(exportSourceHealth()).toEqual(exported);
+  });
+
+  it('drops malformed persisted entries instead of corrupting health state', () => {
+    const normalized = normalizeSourceHealthEntries([
+      null,
+      { source: '', failures: 1 },
+      { source: 'Bad Fields', failures: 'many', nextAttemptAt: Infinity, kind: 'video' },
+      { source: 'Good', kind: 'news', failures: 2, nextAttemptAt: 123 },
+    ]);
+
+    expect(normalized).toEqual([
+      {
+        source: 'Bad Fields',
+        kind: 'video',
+        failures: 0,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        lastError: null,
+        nextAttemptAt: 0,
+      },
+      {
+        source: 'Good',
+        kind: 'news',
+        failures: 2,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        lastError: null,
+        nextAttemptAt: 123,
+      },
+    ]);
   });
 });
