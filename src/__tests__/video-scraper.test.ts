@@ -295,6 +295,10 @@ describe('video-scraper', () => {
 
       expect(stats.totalIngested).toBeGreaterThanOrEqual(1);
       expect(stats.totalErrors).toBe(0);
+      expect(stats.channelsAttempted).toBe(8);
+      expect(stats.channelsSucceeded).toBe(8);
+      expect(stats.channelsFailed).toBe(0);
+      expect(stats.channelsSkipped).toBe(0);
     });
 
     it('skips all channels when the deadline has already passed', async () => {
@@ -304,7 +308,15 @@ describe('video-scraper', () => {
 
       expect(axios.get).not.toHaveBeenCalled();
       expect(videoMocks().findMany).not.toHaveBeenCalled();
-      expect(stats).toEqual({ totalIngested: 0, totalSkipped: 0, totalErrors: 0 });
+      expect(stats).toEqual({
+        totalIngested: 0,
+        totalSkipped: 0,
+        totalErrors: 0,
+        channelsAttempted: 0,
+        channelsSucceeded: 0,
+        channelsFailed: 0,
+        channelsSkipped: 8,
+      });
     });
   });
 });

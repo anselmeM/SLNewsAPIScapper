@@ -8,8 +8,15 @@ import logger from './logger.js';
 assertRuntimeEnv({ requireApiCredentials: false });
 
 runSierraLeoneIngestion()
-  .then(() => {
-    logger.info('Scrape cycle finished');
+  .then((summary) => {
+    if (summary.status === 'failed') {
+      logger.error({ summary }, 'Scrape cycle failed: no configured news source or video channel succeeded');
+      process.exit(1);
+    }
+    logger.info(
+      { status: summary.status, duration_ms: summary.duration_ms, deadline_reached: summary.deadline_reached },
+      'Scrape cycle finished',
+    );
     process.exit(0);
   })
   .catch((err) => {

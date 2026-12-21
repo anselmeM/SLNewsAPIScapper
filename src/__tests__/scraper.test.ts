@@ -464,7 +464,7 @@ describe('runSierraLeoneIngestion', () => {
 
     const { upsert } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toBeUndefined();
+    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toMatchObject({ status: 'ok' });
 
     expect(upsert).toHaveBeenCalledTimes(1);
     const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
@@ -715,12 +715,23 @@ describe('runSierraLeoneIngestion', () => {
 
     const { findMany, findUnique, videoFindMany } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await runSierraLeoneIngestion({ deadlineAt: Date.now() - 1000, skipImageBackfill: true });
+    const summary = await runSierraLeoneIngestion({ deadlineAt: Date.now() - 1000, skipImageBackfill: true });
 
     expect(axios.get).not.toHaveBeenCalled();
     expect(findMany).not.toHaveBeenCalled();
     expect(findUnique).not.toHaveBeenCalled();
     expect(videoFindMany).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({
+      status: 'partial',
+      deadline_reached: true,
+      phases: {
+        feeds: { status: 'skipped', attempted: 0 },
+        repairs: { status: 'skipped' },
+        images: { status: 'skipped' },
+        sitemap: { status: 'skipped' },
+        videos: { status: 'skipped' },
+      },
+    });
   });
 
   it('retries a failing feed through the HTTP path before parsing it', async () => {
@@ -744,12 +755,15 @@ describe('runSierraLeoneIngestion', () => {
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves when a feed fails', async () => {
+  it('reports a partial run when every feed fails but video channels still succeed', async () => {
     mockHttp((url) => (FEED_URLS.includes(url) ? new Error('network error') : baseRoutes({})(url)));
 
     const { upsert } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toBeUndefined();
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+    expect(summary.status).toBe('partial');
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, succeeded: 0, failed: 7 });
+    expect(summary.phases.videos).toMatchObject({ channels_attempted: 8, channels_succeeded: 8, channels_failed: 0 });
     expect(upsert).not.toHaveBeenCalled();
 
     // The failed feed's health snapshot is still persisted for the next run.
@@ -767,6 +781,88 @@ describe('runSierraLeoneIngestion', () => {
     expect(persisted.create.value.sources).toContainEqual(
       expect.objectContaining({ source: 'The Sierra Leone Telegraph', kind: 'news', failures: 1 }),
     );
+  });
+
+  it('marks the run failed and persists it when no configured source succeeds', async () => {
+    mockHttp((url) => {
+      if (FEED_URLS.includes(url) || url.startsWith(YOUTUBE_FEED_PREFIX)) return httpError(503);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('failed');
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, failed: 7 });
+    expect(summary.phases.videos).toMatchObject({
+      channels_attempted: 8,
+      channels_succeeded: 0,
+      channels_failed: 8,
+    });
+
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const runCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_last_run',
+    );
+    expect(runCall?.[0]).toEqual(
+      expect.objectContaining({
+        where: { key: 'ingestion_last_run' },
+        create: expect.objectContaining({
+          key: 'ingestion_last_run',
+          value: expect.objectContaining({ status: 'failed' }),
+        }),
+      }),
+    );
+  });
+
+  it('returns a phase-by-phase summary and persists it with the run', async () => {
+    const link = `${ARTICLE_PREFIX}99`;
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({ [FEED_URLS[0]]: [{ link, title: 'Summary Article' }] })(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('ok');
+    expect(summary.deadline_reached).toBe(false);
+    expect(summary.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(summary.phases.feeds).toMatchObject({
+      status: 'ok',
+      attempted: 7,
+      succeeded: 7,
+      failed: 0,
+      skipped: 0,
+      created: 1,
+      updated: 0,
+      failed_items: 0,
+    });
+    expect(summary.phases.repairs).toMatchObject({ status: 'skipped', attempted: 0, repaired: 0 });
+    expect(summary.phases.images).toEqual({
+      status: 'skipped',
+      duration_ms: 0,
+      filled: 0,
+      revalidated: 0,
+      missing_remaining: 0,
+    });
+    expect(summary.phases.sitemap.status).toBe('ok');
+    expect(summary.phases.videos).toMatchObject({
+      channels_attempted: 8,
+      channels_succeeded: 8,
+      channels_failed: 0,
+      channels_skipped: 0,
+    });
+
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const runCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_last_run',
+    );
+    expect(runCall).toBeDefined();
+    const persistedRun = (runCall as [{ create: { value: { status: string } } }])[0];
+    expect(persistedRun.create.value.status).toBe('ok');
   });
 
   it('handles individual article ingestion errors without aborting the run', async () => {

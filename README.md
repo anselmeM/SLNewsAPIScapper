@@ -42,22 +42,23 @@ Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 
 Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
-| Method | Endpoint           | Auth                     | Description                                                                                                                    |
-| ------ | ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/`                | Public                   | Service metadata and endpoint list                                                                                             |
-| GET    | `/api/news`        | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
-| GET    | `/api/news/:id`    | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
-| GET    | `/api/videos`      | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
-| GET    | `/api/videos/:id`  | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
-| POST   | `/api/videos/sync` | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
-| GET    | `/api/stats`       | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness and data-quality counters                                                         |
-| GET    | `/api/health`      | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
-| GET    | `/api/ready`       | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
-| GET    | `/v1/news`         | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
-| GET    | `/v1/videos`       | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
-| GET    | `/v1/stats`        | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
-| GET    | `/docs`            | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
-| GET    | `/v1/docs`         | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
+| Method | Endpoint             | Auth                     | Description                                                                                                                    |
+| ------ | -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/`                  | Public                   | Service metadata and endpoint list                                                                                             |
+| GET    | `/api/news`          | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
+| GET    | `/api/news/:id`      | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
+| GET    | `/api/videos`        | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
+| GET    | `/api/videos/:id`    | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
+| POST   | `/api/videos/sync`   | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
+| GET    | `/api/stats`         | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness, data-quality counters and last ingestion run summary                             |
+| GET    | `/api/stats/sources` | Bearer · `internal:read` | Persisted per-source ingestion health and backoff state (news feeds and video channels)                                        |
+| GET    | `/api/health`        | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
+| GET    | `/api/ready`         | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
+| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
+| GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
+| GET    | `/v1/stats`          | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
+| GET    | `/docs`              | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
+| GET    | `/v1/docs`           | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
 
 Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`) need no credentials. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
 
@@ -123,6 +124,8 @@ External alerting is not wired up in this repo (no Sentry/OTel/Prometheus), so h
 - Use `X-Request-Id` to correlate a support report with the matching access-log line or 5xx error.
 - Track the data-quality counters on `/api/stats`: `articles.missing_date`, `articles.empty_content` and `videos.missing_date`. Rising `empty_content`/`missing_date` means extraction or repair is falling behind.
 - `/api/stats` `runtime` (`uptime_seconds`, `process_started_at`, `memory_rss_mb`, `node_version`, `requests_total`, `requests_by_status`) describes the current process only: the counters are in-memory and reset on every deploy/restart, so treat them as process-local signals rather than durable metrics.
+- `/api/stats` `ingestion` holds the last persisted ingestion run (`status`: `ok`/`partial`/`failed`, duration, `deadline_reached`, and per-phase counts for feeds, content repairs, image backfill, sitemap and videos). A run with no successful configured news feed or video channel exits `npm run scrape` with code `1`; partial failures and deadline truncation exit `0` but stay visible in `ingestion`.
+- `/api/stats/sources` returns the worker-persisted per-source health and backoff snapshot (`kind: 'news' | 'video'` keeps feeds and channels with the same name apart). Persisting it in `runtime_state` is what makes backoff survive the hourly worker's fresh process and lets the web service serve the same view.
 
 ### Pagination
 

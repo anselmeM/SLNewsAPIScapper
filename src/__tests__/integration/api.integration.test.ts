@@ -511,6 +511,16 @@ describeIf('real-Postgres API integration', () => {
     expect(res.body.freshness.videos.stale).toBe(false);
   });
 
+  it('persists runtime state snapshots through the Prisma model', async () => {
+    const { getRuntimeState, putRuntimeState } = await import('../../services/runtime-state.js');
+    try {
+      await putRuntimeState('integration_runtime_check', { ok: true, count: 2 });
+      await expect(getRuntimeState('integration_runtime_check')).resolves.toEqual({ ok: true, count: 2 });
+    } finally {
+      await prisma.runtimeState.deleteMany({ where: { key: 'integration_runtime_check' } });
+    }
+  });
+
   it('enforces Article.link uniqueness through upsert (real unique index)', async () => {
     const link = LINKS.portA;
     expect(await prisma.article.count({ where: { link } })).toBe(1);

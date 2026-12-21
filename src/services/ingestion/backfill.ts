@@ -16,14 +16,14 @@ import {
   fetchArticlePageImage,
   finalizeImageUrl,
 } from './content.js';
-import type { ContentRepairContext } from './types.js';
+import type { ContentRepairContext, ContentRepairResult } from './types.js';
 
 const MAX_CONTENT_REPAIRS_PER_RUN = 5;
 const MAX_CONTENT_ATTEMPTS = 3;
 
 /** Bounded sweep: fill empty images and bust stale image URLs on recent rows. */
-export async function backfillImages(deadlineAt: number): Promise<void> {
-  if (Date.now() >= deadlineAt) return;
+export async function backfillImages(deadlineAt: number): Promise<ImageBackfillStats | null> {
+  if (Date.now() >= deadlineAt) return null;
   const startedAt = Date.now();
   const missingWhere = {
     imageUrl: null,
@@ -109,6 +109,7 @@ export async function backfillImages(deadlineAt: number): Promise<void> {
     );
   }
   logger.info({ filled, revalidated, limits }, 'Image backfill complete');
+  return imageBackfillSnapshot();
 }
 
 /**
@@ -117,8 +118,12 @@ export async function backfillImages(deadlineAt: number): Promise<void> {
  * One query, at most MAX_CONTENT_REPAIRS_PER_RUN page fetches, per-row failure
  * isolation and the shared run deadline.
  */
-export async function repairMissingContent(context: ContentRepairContext): Promise<void> {
-  if (!canRepairContent(context)) return;
+export async function repairMissingContent(context: ContentRepairContext): Promise<ContentRepairResult> {
+  const result: ContentRepairResult = { attempted: 0, repaired: 0, deadline_reached: false };
+  if (!canRepairContent(context)) {
+    result.deadline_reached = Date.now() >= context.deadlineAt;
+    return result;
+  }
 
   let candidates: Array<{ id: number; link: string; source: string }>;
   try {
@@ -133,20 +138,22 @@ export async function repairMissingContent(context: ContentRepairContext): Promi
     });
   } catch (err) {
     logger.error({ err }, 'Failed to load articles needing content repair');
-    return;
+    return result;
   }
 
   for (const article of candidates) {
     if (!canRepairContent(context)) {
+      result.deadline_reached = Date.now() >= context.deadlineAt;
       logger.info(
         { repaired: context.repairs },
         'Content repair budget exhausted; remaining rows wait for a later run',
       );
-      return;
+      return result;
     }
 
     try {
       context.repairs++;
+      result.attempted++;
       const page = await fetchArticlePage(article.link, contentSelectorForSource(article.source));
 
       if (page.paragraphs.length > 0) {
@@ -159,6 +166,7 @@ export async function repairMissingContent(context: ContentRepairContext): Promi
             lastContentAttemptAt: new Date(),
           },
         });
+        result.repaired++;
         logger.info({ id: article.id, link: article.link }, 'Repaired missing article content');
       } else {
         await prisma.article.update({
@@ -175,4 +183,5 @@ export async function repairMissingContent(context: ContentRepairContext): Promi
       logger.warn({ id: article.id, link: article.link, err }, 'Content repair failed');
     }
   }
+  return result;
 }

@@ -171,6 +171,29 @@ describe('GET /api/stats', () => {
     expect(res.body.freshness.videos.stale).toBe(false);
   });
 
+  it('includes the persisted ingestion run summary', async () => {
+    const run = {
+      status: 'partial',
+      started_at: new Date(0).toISOString(),
+      finished_at: new Date(60_000).toISOString(),
+      duration_ms: 60_000,
+      deadline_reached: false,
+      phases: { feeds: { status: 'partial', attempted: 7, succeeded: 6, failed: 1 } },
+    };
+    runtimeStateFindUnique.mockImplementation((args: { where: { key: string } }) =>
+      Promise.resolve(args.where.key === 'ingestion_last_run' ? { value: run } : null),
+    );
+
+    const res = await app.get('/api/stats').set(AUTH);
+
+    expect(res.status).toBe(200);
+    expect(res.body.ingestion).toEqual(run);
+    expect(runtimeStateFindUnique).toHaveBeenCalledWith({
+      where: { key: 'ingestion_last_run' },
+      select: { value: true },
+    });
+  });
+
   it('reports empty feeds as stale with a null lag (no data is not healthy)', async () => {
     articleFindFirst.mockResolvedValueOnce(null);
     videoFindFirst.mockResolvedValueOnce(null);
