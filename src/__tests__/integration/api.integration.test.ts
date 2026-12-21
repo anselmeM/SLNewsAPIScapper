@@ -281,7 +281,7 @@ describeIf('real-Postgres API integration', () => {
       SELECT table_name, column_name, data_type
       FROM information_schema.columns
       WHERE table_schema = 'public'
-        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage')
+        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage', 'runtime_state')
     `;
     const columnNames = new Set(columns.map((column) => `${column.table_name}.${column.column_name}`));
     for (const expected of [
@@ -292,6 +292,9 @@ describeIf('real-Postgres API integration', () => {
       'Video.publishedAtSource',
       'ApiKey.keyHash',
       'ApiKeyUsage.requests',
+      'runtime_state.key',
+      'runtime_state.value',
+      'runtime_state.updated_at',
     ]) {
       expect(columnNames.has(expected)).toBe(true);
     }
@@ -304,7 +307,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(4);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(5);
   });
 
   beforeEach(async () => {

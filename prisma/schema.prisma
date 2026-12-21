@@ -101,3 +101,14 @@ model ApiKeyUsage {
   @@unique([apiKeyId, day])
   @@index([day])
 }
+
+// Cross-process key/value snapshots (image backfill, source health, ingestion
+// run summaries). The cron worker writes; the web service reads them through
+// /api/stats. Keys are operational state, not part of the public data contract.
+model RuntimeState {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("runtime_state")
+}
