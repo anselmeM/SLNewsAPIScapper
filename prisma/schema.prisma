@@ -19,6 +19,7 @@ model Article {
   author               String
   description          String?
   category             String[]
+  topics               String[]  @default([])
   imageUrl             String?
   paragraphs           String[]
   pubDate              DateTime
@@ -43,6 +44,7 @@ model Article {
   @@index([pubDate, id])
   @@index([contentSource])
   @@index([category], type: Gin)
+  @@index([topics], type: Gin)
 }
 
 model Video {
@@ -59,6 +61,7 @@ model Video {
   publishedAtSource String   @default("published")
   publishedAtRaw    String?
   category          String[]
+  topics            String[] @default([])
   createdAt         DateTime @default(now())
   updatedAt         DateTime @default(now()) @updatedAt
 
@@ -68,6 +71,7 @@ model Video {
   @@index([channelTitle, publishedAt])
   @@index([publishedAt, id])
   @@index([category], type: Gin)
+  @@index([topics], type: Gin)
 }
 
 // Customer API keys (sellable-product credential model).

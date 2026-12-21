@@ -10,6 +10,7 @@ import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
 import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
 import type { IngestionCacheState } from './cache.js';
+import { topicsForCategories } from '../../config/taxonomy.js';
 import {
   canRepairContent,
   contentRepairUpdate,
@@ -83,9 +84,12 @@ async function loadExisting(links: string[]): Promise<Map<string, ExistingArticl
     select: {
       id: true,
       link: true,
+      title: true,
       imageUrl: true,
       description: true,
       category: true,
+      topics: true,
+      createdAt: true,
       source: true,
       paragraphs: true,
       contentSource: true,
@@ -126,8 +130,40 @@ async function updateExistingArticle(
     if (description) updateData.description = description;
   }
 
-  if (existing.category.length === 0 && item.categories && item.categories.length > 0) {
-    updateData.category = item.categories;
+  const itemCategories = item.categories && item.categories.length > 0 ? item.categories : null;
+  let effectiveCategories = existing.category;
+  if (existing.category.length === 0 && itemCategories) {
+    updateData.category = itemCategories;
+    effectiveCategories = itemCategories;
+  }
+  const desiredTopics = topicsForCategories(effectiveCategories);
+  const existingTopics = existing.topics ?? [];
+  if (
+    desiredTopics.length !== existingTopics.length ||
+    desiredTopics.some((topic, index) => topic !== existingTopics[index])
+  ) {
+    updateData.topics = desiredTopics;
+  }
+
+  // Recently ingested stories can still change at the publisher (corrected
+  // headlines, expanded feed summaries/bodies); refresh those without touching
+  // the original publication date or older archived rows.
+  const recent = existing.createdAt !== undefined && existing.createdAt.getTime() >= Date.now() - 24 * 60 * 60 * 1000;
+  if (recent) {
+    if (title.trim() && title.trim() !== existing.title) {
+      updateData.title = title.trim().slice(0, 500);
+    }
+    const itemDescription = extractDescription(item);
+    if (itemDescription && existing.description && itemDescription !== existing.description) {
+      updateData.description = itemDescription;
+    }
+    const feedParagraphs = paragraphsFromHtml(getFeedContentHtml(item));
+    if (feedParagraphs.length > existing.paragraphs.length && existing.contentSource !== 'page') {
+      updateData.paragraphs = feedParagraphs;
+      updateData.contentSource = 'feed';
+      updateData.contentAttempts = 0;
+      updateData.lastContentAttemptAt = new Date();
+    }
   }
 
   // Repair bodies that were stored empty (or legacy 'summary') while we already
@@ -184,6 +220,7 @@ async function createArticle(
       author: item.creator || sourceName,
       description,
       category: item.categories || [],
+      topics: topicsForCategories(item.categories || []),
       imageUrl,
       paragraphs,
       contentSource,

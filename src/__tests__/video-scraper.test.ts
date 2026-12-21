@@ -231,6 +231,7 @@ describe('video-scraper', () => {
       const create = (videoMocks().upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
       expect(create.publishedAtSource).toBe('published');
       expect(create.publishedAtRaw).toBe('2026-09-01T10:00:00+00:00');
+      expect(create.topics).toEqual(['news']);
     });
 
     it('skips existing videos found by the batched lookup', async () => {

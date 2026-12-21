@@ -390,6 +390,7 @@ describe('Versioned API v1', () => {
       summary: 'A test article description',
       source: 'Politico SL',
       category: ['Politics'],
+      topics: [],
       url: 'https://example.com/article-1',
       published_at: '2025-01-01T00:00:00.000Z',
       // No followable subject in this headline.
@@ -600,6 +601,29 @@ describe('Versioned API v1', () => {
     expect(res.status).toBe(200);
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ category: { hasSome: ['politics', 'economy'] } }) }),
+    );
+  });
+
+  it('filters by canonical topic and rejects unknown topics', async () => {
+    const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+
+    const res = await app.get('/v1/news?topic=politics').set('Authorization', 'Bearer test-key-123');
+    expect(res.status).toBe(200);
+    expect(mockFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ topics: { hasSome: ['politics'] } }) }),
+    );
+
+    const bad = await app.get('/v1/news?topic=not-a-topic').set('Authorization', 'Bearer test-key-123');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toContain('Invalid topic');
+
+    // The legacy surface also accepts canonical topics.
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+    const legacy = await app.get('/api/news?topic=politics').set('Authorization', 'Bearer test-key-123');
+    expect(legacy.status).toBe(200);
+    expect(mockFindMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ topics: { hasSome: ['politics'] } }) }),
     );
   });
 

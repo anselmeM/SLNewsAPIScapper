@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
+import { topicsForCategories } from '../../config/taxonomy.js';
 
 /**
  * Real-Postgres integration suite (P2-9).
@@ -96,6 +97,7 @@ async function insertArticle(seed: ArticleSeed): Promise<number> {
       author: 'Integration Author',
       description: seed.description === undefined ? `${seed.title} summary` : seed.description,
       category: seed.category ?? ['Politics'],
+      topics: topicsForCategories(seed.category ?? ['Politics']),
       imageUrl: null,
       paragraphs: seed.paragraphs ?? ['Integration paragraph one.', 'Integration paragraph two.'],
       pubDate: seed.pubDate,
@@ -131,6 +133,7 @@ async function insertVideo(seed: VideoSeed): Promise<number> {
       channelTitle: seed.channelTitle,
       publishedAt: seed.publishedAt,
       category: seed.category ?? ['National'],
+      topics: topicsForCategories(seed.category ?? ['National']),
       publishedAtSource: seed.publishedAtSource ?? 'published',
     },
     select: { id: true },
@@ -292,6 +295,8 @@ describeIf('real-Postgres API integration', () => {
       'Video.publishedAtSource',
       'ApiKey.keyHash',
       'ApiKeyUsage.requests',
+      'Article.topics',
+      'Video.topics',
       'runtime_state.key',
       'runtime_state.value',
       'runtime_state.updated_at',
@@ -307,7 +312,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(5);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(6);
   });
 
   beforeEach(async () => {
@@ -427,6 +432,29 @@ describeIf('real-Postgres API integration', () => {
 
     const combined = await api().get('/v1/news?q=port&category=Economy&from=2026-09-01&to=2026-09-30').set(AUTH);
     expect(sortIds(dataIds(combined))).toEqual(portIds);
+  });
+
+  it('/v1/news and /v1/videos filter by canonical topic and reject invalid topics', async () => {
+    const business = await api().get('/v1/news?topic=business').set(AUTH);
+    expect(business.status).toBe(200);
+    expect(sortIds(dataIds(business))).toEqual(
+      sortIds([seeded.articles.portA, seeded.articles.portB, seeded.articles.portC]),
+    );
+
+    const invalid = await api().get('/v1/news?topic=not-a-topic').set(AUTH);
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error).toContain('Invalid topic');
+
+    const newsVideos = await api().get('/v1/videos?topic=news').set(AUTH);
+    expect(newsVideos.status).toBe(200);
+    expect(sortIds(dataIds(newsVideos))).toEqual(sortIds([seeded.videos.ayv, seeded.videos.slbc, seeded.videos.old]));
+
+    // Legacy /api/news accepts the same canonical topic filter.
+    const legacy = await api().get('/api/news?topic=business&limit=100').set(AUTH);
+    expect(legacy.status).toBe(200);
+    expect(sortIds(dataIds({ body: { data: legacy.body } }))).toEqual(
+      sortIds([seeded.articles.portA, seeded.articles.portB, seeded.articles.portC]),
+    );
   });
 
   it('/v1/videos applies channel/date filters and excludes missing-date rows', async () => {

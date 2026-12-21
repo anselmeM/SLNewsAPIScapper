@@ -13,11 +13,13 @@ import { tagsForText } from '../services/team-tags.js';
 import type { Prisma } from '@prisma/client';
 import { parseCategories, parseDateRange, parseSearchQuery } from './query.js';
 import type { Cursor } from './pagination.js';
+import { TOPICS, isTopic } from '../config/taxonomy.js';
 
 /** Raw filter query params, as received from Express (`unknown` on purpose). */
 export interface ListFilterInput {
   q?: unknown;
   category?: unknown;
+  topic?: unknown;
   from?: unknown;
   to?: unknown;
 }
@@ -25,20 +27,32 @@ export interface ListFilterInput {
 export interface ParsedListFilters {
   searchTerm?: string;
   categories: string[];
+  topics: string[];
   fromDate?: Date;
   toDate?: Date;
   error?: string;
 }
 
 /** Parses `q`, `category`, `from` and `to`, short-circuiting on the first error. */
-export function parseListFilters({ q, category, from, to }: ListFilterInput): ParsedListFilters {
+export function parseListFilters({ q, category, topic, from, to }: ListFilterInput): ParsedListFilters {
   const { term: searchTerm, error: searchError } = parseSearchQuery(q);
-  if (searchError) return { categories: [], error: searchError };
+  if (searchError) return { categories: [], topics: [], error: searchError };
 
   const { fromDate, toDate, error: dateError } = parseDateRange(from, to);
-  if (dateError) return { categories: [], error: dateError };
+  if (dateError) return { categories: [], topics: [], error: dateError };
 
-  return { searchTerm, categories: parseCategories(category), fromDate, toDate };
+  const categories = parseCategories(category);
+  const topics = parseCategories(topic).map((value) => value.toLowerCase());
+  const invalidTopic = topics.find((value) => !isTopic(value));
+  if (invalidTopic !== undefined) {
+    return {
+      categories,
+      topics: [],
+      error: `Invalid topic "${invalidTopic}". Must be one of: ${TOPICS.join(', ')}`,
+    };
+  }
+
+  return { searchTerm, categories, topics, fromDate, toDate };
 }
 
 export interface ArticleWhereOptions {
@@ -78,6 +92,9 @@ export function buildArticleWhere(
 
   if (filters.categories.length > 0) {
     where.category = { hasSome: filters.categories };
+  }
+  if (filters.topics.length > 0) {
+    where.topics = { hasSome: filters.topics };
   }
 
   const pubDateFilter: { gte?: Date; lte?: Date } = {};
@@ -137,6 +154,9 @@ export function buildVideoWhere(
   if (filters.categories.length > 0) {
     where.category = { hasSome: filters.categories };
   }
+  if (filters.topics.length > 0) {
+    where.topics = { hasSome: filters.topics };
+  }
 
   const publishedAtFilter: { gte?: Date; lte?: Date } = {};
   if (filters.fromDate) publishedAtFilter.gte = filters.fromDate;
@@ -174,6 +194,7 @@ export function toArticleMeta(article: {
   description: string | null;
   source: string;
   category: string[];
+  topics?: string[];
   link: string;
   pubDate: Date;
 }) {
@@ -183,6 +204,7 @@ export function toArticleMeta(article: {
     summary: article.description,
     source: article.source,
     category: article.category,
+    topics: article.topics ?? [],
     url: article.link,
     published_at: article.pubDate,
     // Follow ids the story is about, derived from its text because the feeds
@@ -199,6 +221,7 @@ export function toVideoMeta(video: {
   description: string | null;
   channelTitle: string;
   category: string[];
+  topics?: string[];
   url: string;
   thumbnailUrl: string | null;
   publishedAt: Date;
@@ -210,6 +233,7 @@ export function toVideoMeta(video: {
     summary: video.description,
     source: video.channelTitle,
     category: video.category,
+    topics: video.topics ?? [],
     url: toWatchUrl(video.url, video.videoId),
     thumbnail_url: video.thumbnailUrl,
     published_at: video.publishedAt,

@@ -59,6 +59,11 @@ const router = Router();
  *         explode: true
  *         description: Filter by category (repeat param or comma-separated)
  *       - in: query
+ *         name: topic
+ *         schema:
+ *           type: string
+ *         description: Canonical topic filter (e.g. politics, business, sports, news); invalid values return 400
+ *       - in: query
  *         name: from
  *         schema:
  *           type: string
@@ -131,9 +136,9 @@ const router = Router();
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { category, channel, page, page_size, limit, from, to, q, cursor } = req.query;
+    const { category, topic, channel, page, page_size, limit, from, to, q, cursor } = req.query;
 
-    const filters = parseListFilters({ q, category, from, to });
+    const filters = parseListFilters({ q, category, topic, from, to });
     if (filters.error) {
       return res.status(400).json({ error: filters.error });
     }

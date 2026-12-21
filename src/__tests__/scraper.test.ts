@@ -49,6 +49,8 @@ const FEED_URLS = [
   'https://thecalabashnewspaper.com/feed',
   'https://ayvnews.com/feed',
   'https://cocorioko.net/feed',
+  'https://footballsierraleone.com/feed/',
+  'https://moped.gov.sl/feed/',
 ];
 const TELEGRAPH_SITEMAP_PAGE = (page: number) =>
   `https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-${page}.xml`;
@@ -68,9 +70,12 @@ type Mock = ReturnType<typeof vi.fn>;
 const EXISTING_ARTICLE_SELECT = {
   id: true,
   link: true,
+  title: true,
   imageUrl: true,
   description: true,
   category: true,
+  topics: true,
+  createdAt: true,
   source: true,
   paragraphs: true,
   contentSource: true,
@@ -164,9 +169,12 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
   return {
     id: 1,
     link: `${ARTICLE_PREFIX}1`,
+    title: 'Existing Article',
     imageUrl: 'https://example.com/existing.jpg',
     description: 'Existing description',
     category: ['News'],
+    topics: ['news'],
+    createdAt: new Date('2020-01-01T00:00:00.000Z'),
     source: 'The Sierra Leone Telegraph',
     paragraphs: ['Existing body paragraph.'],
     contentSource: 'page',
@@ -175,15 +183,17 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
   };
 }
 
-/** findMany implementation: source batch -> rows, sitemap links -> known, sweep -> candidates. */
+/** findMany implementation: recent stories, source batch, sitemap links, or repair sweep. */
 function findManyRouting(options: {
   rows?: (links: string[]) => Record<string, unknown>[];
   knownLinks?: string[];
+  recentStories?: Array<{ link: string; title: string }>;
   repairCandidates?: Array<{ id: number; link: string; source: string }>;
 }) {
   return (args: {
-    where?: { link?: { in?: string[] }; source?: string; contentSource?: unknown };
+    where?: { link?: { in?: string[] }; source?: string; contentSource?: unknown; createdAt?: unknown };
   }): Promise<unknown[]> => {
+    if (args.where?.createdAt) return Promise.resolve(options.recentStories ?? []);
     if (args.where?.contentSource) return Promise.resolve(options.repairCandidates ?? []);
     if (args.where?.source) return Promise.resolve((options.knownLinks ?? []).map((link) => ({ link })));
     const links = args.where?.link?.in ?? [];
@@ -260,6 +270,7 @@ describe('runSierraLeoneIngestion', () => {
         imageUrl: 'https://example.com/thumb.jpg',
         description: 'Feed body paragraph.',
         category: ['Politics'],
+        topics: ['politics'],
       },
     });
     expect(upsert).not.toHaveBeenCalled();
@@ -291,6 +302,7 @@ describe('runSierraLeoneIngestion', () => {
       imageUrl: 'https://example.com/existing.jpg',
       description: 'Existing description',
       category: ['Old Category'],
+      topics: ['other'],
     });
     findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
 
@@ -300,6 +312,54 @@ describe('runSierraLeoneIngestion', () => {
     expect(update).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
     expect(articlePageCalls()).toHaveLength(0);
+  });
+
+  it('refreshes recent existing rows when headline, summary or feed body changes', async () => {
+    const link = `${ARTICLE_PREFIX}refresh`;
+    const feedParagraph = 'Expanded feed body paragraph that differs from the stored body.';
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Corrected Headline',
+            content: `<p>${feedParagraph}</p>`,
+            categories: ['Politics'],
+          },
+        ],
+      })(url);
+    });
+
+    const { findMany, update, upsert } = await articleMocks();
+    const row = existingRow({
+      id: 70,
+      link,
+      title: 'Original Headline',
+      description: 'Old summary',
+      category: ['Politics'],
+      topics: ['politics'],
+      paragraphs: [],
+      contentSource: 'feed',
+      createdAt: new Date(),
+    });
+    findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 70 },
+      data: expect.objectContaining({
+        title: 'Corrected Headline',
+        description: feedParagraph,
+        paragraphs: [feedParagraph],
+        contentSource: 'feed',
+        contentAttempts: 0,
+        lastContentAttemptAt: expect.any(Date),
+      }),
+    });
   });
 
   it('caps article-page image fetches at 10 across all feeds in one run', async () => {
@@ -385,7 +445,7 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
-    // 84 candidates in one run (12 items x 7 feeds), but only 10 page fetches.
+    // 108 candidates in one run (12 items x 9 feeds), but only 10 page fetches.
     expect(articlePageCalls()).toHaveLength(10);
     // One batch per source; no per-item findUnique.
     const batchCalls = findMany.mock.calls.filter(([args]) => {
@@ -443,12 +503,14 @@ describe('runSierraLeoneIngestion', () => {
 
     // Feed image wins over the page og:image; page paragraph wins over feed HTML.
     expect(createA?.imageUrl).toBe('https://example.com/feed-image.jpg');
+    expect(createA?.topics).toEqual(['politics']);
     expect(createA?.paragraphs).toEqual(['Page paragraph A.']);
     expect(createA?.contentSource).toBe('page');
     expect(createA?.contentAttempts).toBe(0);
     expect(createA?.lastContentAttemptAt).toBeNull();
     // No feed image -> page og:image; no selector paragraphs -> feed HTML fallback.
     expect(createB?.imageUrl).toBeNull();
+    expect(createB?.topics).toEqual(['news']);
     expect(createB?.paragraphs).toEqual([feedParagraphB]);
     expect(createB?.contentSource).toBe('feed');
     expect(createB?.contentAttempts).toBe(0);
@@ -772,7 +834,7 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
     expect(summary.status).toBe('partial');
-    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, succeeded: 0, failed: 7 });
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, succeeded: 0, failed: 9 });
     expect(summary.phases.videos).toMatchObject({ channels_attempted: 8, channels_succeeded: 8, channels_failed: 0 });
     expect(upsert).not.toHaveBeenCalled();
 
@@ -803,7 +865,7 @@ describe('runSierraLeoneIngestion', () => {
     const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
 
     expect(summary.status).toBe('failed');
-    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 7, failed: 7 });
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, failed: 9 });
     expect(summary.phases.videos).toMatchObject({
       channels_attempted: 8,
       channels_succeeded: 0,
@@ -890,8 +952,8 @@ describe('runSierraLeoneIngestion', () => {
     expect(summary.duration_ms).toBeGreaterThanOrEqual(0);
     expect(summary.phases.feeds).toMatchObject({
       status: 'ok',
-      attempted: 7,
-      succeeded: 7,
+      attempted: 9,
+      succeeded: 9,
       failed: 0,
       skipped: 0,
       created: 1,
@@ -922,6 +984,30 @@ describe('runSierraLeoneIngestion', () => {
     expect(runCall).toBeDefined();
     const persistedRun = (runCall as [{ create: { value: { status: string } } }])[0];
     expect(persistedRun.create.value.status).toBe('ok');
+  });
+
+  it('skips sitemap stories that duplicate a recent story from another source', async () => {
+    const sitemapDup = `${ARTICLE_PREFIX}sitemap-dup`;
+    const pageHtml = `<html><head><meta property="og:title" content="Leone Stars Win Big Match"></head>
+      <body><div class="entry-content"><p>A body paragraph long enough to count.</p></div></body></html>`;
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([sitemapDup]);
+      if (url === sitemapDup) return pageHtml;
+      return baseRoutes({})(url);
+    });
+
+    const { findMany, upsert } = await articleMocks();
+    findMany.mockImplementation(
+      findManyRouting({
+        recentStories: [{ link: `${ARTICLE_PREFIX}other-source`, title: 'Leone Stars Win Big Match' }],
+      }),
+    );
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(summary.phases.sitemap.ingested).toBe(0);
   });
 
   it('sends conditional feed headers and skips parsing on 304', async () => {
@@ -958,8 +1044,8 @@ describe('runSierraLeoneIngestion', () => {
     );
     expect(summary.phases.feeds).toMatchObject({
       status: 'ok',
-      attempted: 7,
-      succeeded: 7,
+      attempted: 9,
+      succeeded: 9,
       failed: 0,
       not_modified: 1,
       created: 0,

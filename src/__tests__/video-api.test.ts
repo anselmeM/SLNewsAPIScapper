@@ -298,6 +298,7 @@ describe('GET /v1/videos', () => {
       summary: 'Presidential commissioning of container terminal',
       source: 'AYV News Sierra Leone',
       category: ['National', 'Economy'],
+      topics: [],
       url: 'https://www.youtube.com/watch?v=3f4Y2N4w1bY',
       thumbnail_url: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
       published_at: mockVideos[0].publishedAt.toISOString(),
@@ -315,6 +316,23 @@ describe('GET /v1/videos', () => {
         where: expect.objectContaining({ publishedAtSource: { not: 'missing' } }),
       }),
     );
+  });
+
+  it('filters by canonical topic and rejects unknown topics', async () => {
+    const findMany = prisma.video.findMany as ReturnType<typeof vi.fn>;
+    const count = prisma.video.count as ReturnType<typeof vi.fn>;
+    findMany.mockResolvedValueOnce(mockVideos);
+    count.mockResolvedValueOnce(1);
+
+    const res = await app.get('/v1/videos?topic=news').set('Authorization', 'Bearer test-key-123');
+    expect(res.status).toBe(200);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ topics: { hasSome: ['news'] } }) }),
+    );
+
+    const bad = await app.get('/v1/videos?topic=bogus').set('Authorization', 'Bearer test-key-123');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toContain('Invalid topic');
   });
 
   it('excludes undated videos on /v1 but keeps them on the legacy /api feed', async () => {

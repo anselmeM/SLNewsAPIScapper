@@ -24,10 +24,10 @@ export function extractRealLink(rawLink: string): string {
       const decoded = decodeURIComponent(rawLink);
       const match = decoded.match(/href="([^"]+)"/);
       if (match) {
-        const href = match[1];
-        if (href.startsWith('/')) {
-          link = new URL(rawLink).origin + href;
-        } else {
+        const href = match[1].trim();
+        try {
+          link = new URL(href, rawLink).href;
+        } catch {
           link = href;
         }
       }
@@ -127,6 +127,8 @@ export function extractFallbackParagraphs(html: string): string[] {
     '.article-content',
     '.node__content',
     '.field--name-body',
+    '.td-post-content',
+    '.tdb-block-inner',
   ];
   let best: string[] = [];
   for (const container of containers) {
@@ -138,6 +140,16 @@ export function extractFallbackParagraphs(html: string): string[] {
           const text = normalizeParagraph($(p).text());
           if (text.length >= FALLBACK_MIN_PARAGRAPH_LENGTH) paragraphs.push(text);
         });
+      if (paragraphs.length === 0) {
+        // Some page builders emit paragraphs as leaf divs without <p> tags.
+        $(el)
+          .find('div')
+          .each((__, div) => {
+            if ($(div).find('p, div, section').length > 0) return;
+            const text = normalizeParagraph($(div).text());
+            if (text.length >= FALLBACK_MIN_PARAGRAPH_LENGTH) paragraphs.push(text);
+          });
+      }
       const deduped = uniqueParagraphs(paragraphs);
       if (deduped.length > best.length) best = deduped;
     });
@@ -169,6 +181,16 @@ export function extractArticleParagraphs(html: string, selector: string): string
   const jsonLd = extractJsonLdParagraphs(html);
   if (jsonLd.length > 0) return jsonLd;
   return extractFallbackParagraphs(html);
+}
+
+/** True when the configured selector yields at least one non-empty paragraph. */
+export function selectorHasParagraphs(html: string, selector: string): boolean {
+  const $ = cheerio.load(html);
+  let found = false;
+  $(selector).each((_, el) => {
+    if (normalizeParagraph($(el).text())) found = true;
+  });
+  return found;
 }
 
 /** Best available page summary from og/meta description tags. */

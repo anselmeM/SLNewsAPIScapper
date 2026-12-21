@@ -4,6 +4,7 @@ import {
   extractFallbackParagraphs,
   extractJsonLdParagraphs,
   extractPageDescription,
+  extractRealLink,
 } from '../services/ingestion/content.js';
 
 const LONG_A = 'A long first paragraph that clearly exceeds the minimum fallback length.';
@@ -53,6 +54,23 @@ describe('article content extraction', () => {
 
     expect(extractFallbackParagraphs(html)).toEqual([LONG_A, LONG_B]);
     expect(extractArticleParagraphs(html, '.missing-selector p')).toEqual([LONG_A, LONG_B]);
+  });
+
+  it('extracts paragraph divs used by page builders instead of <p> tags', () => {
+    const html = `<div class="td-post-content"><div class="tdb-block-inner">
+      <div><span>${LONG_A}</span></div>
+      <div>${LONG_B}</div>
+    </div></div>`;
+    expect(extractFallbackParagraphs(html)).toEqual([LONG_A, LONG_B]);
+  });
+
+  it('decodes Politico-style encoded relative feed links against the feed origin', () => {
+    const encoded =
+      'https://politicosl.com/%3Ca%20href%3D%22/articles/struggles-mother-and-her-autistic-child%22%3Eview%3C/a%3E';
+    expect(extractRealLink(encoded)).toBe('https://politicosl.com/articles/struggles-mother-and-her-autistic-child');
+    expect(extractRealLink('https://example.com/news/story/?utm_source=rss&utm_medium=rss')).toBe(
+      'https://example.com/news/story',
+    );
   });
 
   it('does not fabricate a body from short paragraphs or meta descriptions', () => {

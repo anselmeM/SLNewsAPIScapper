@@ -51,6 +51,11 @@ interface NewsQueryOptions {
  *         schema:
  *           type: string
  *         description: Search keyword across title and description (case-insensitive)
+ *       - in: query
+ *         name: topic
+ *         schema:
+ *           type: string
+ *         description: Canonical topic filter (e.g. politics, business); invalid values return 400
  *     responses:
  *       200:
  *         description: Paginated list of articles
@@ -66,10 +71,11 @@ interface NewsQueryOptions {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { source, limit, page, q } = req.query;
+    const { source, limit, page, q, topic } = req.query;
 
-    // /api/news supports only `q`; `category`/`from`/`to` stay ignored here.
-    const filters = parseListFilters({ q });
+    // /api/news intentionally supports only `q` and canonical `topic`;
+    // `category`/`from`/`to` stay ignored here.
+    const filters = parseListFilters({ q, topic });
     if (filters.error) {
       return res.status(400).json({ error: filters.error });
     }
