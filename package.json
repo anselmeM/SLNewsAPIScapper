@@ -87,6 +87,7 @@
     "*.{json,md,yml,yaml}": "prettier --write"
   },
   "overrides": {
+    "css-what": "^8.1.0",
     "deepmerge-ts": "^8.0.2",
     "fast-uri": "^4.1.4",
     "js-yaml": "^4.3.2",
