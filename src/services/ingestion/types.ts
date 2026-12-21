@@ -54,3 +54,86 @@ export interface IngestionRunContext {
 }
 
 export type FeedDedupeIndex = DedupeIndex;
+
+export interface FeedPassResult {
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  created: number;
+  updated: number;
+  failed_items: number;
+  deadline_reached: boolean;
+}
+
+export interface ContentRepairResult {
+  attempted: number;
+  repaired: number;
+  deadline_reached: boolean;
+}
+
+export type IngestionPhaseStatus = 'ok' | 'partial' | 'skipped' | 'deadline' | 'error';
+
+export interface FeedPhaseSummary {
+  status: IngestionPhaseStatus;
+  duration_ms: number;
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  created: number;
+  updated: number;
+  failed_items: number;
+}
+
+export interface RepairPhaseSummary {
+  status: IngestionPhaseStatus;
+  duration_ms: number;
+  attempted: number;
+  repaired: number;
+}
+
+export interface ImagePhaseSummary {
+  status: IngestionPhaseStatus;
+  duration_ms: number;
+  filled: number;
+  revalidated: number;
+  missing_remaining: number;
+}
+
+export interface SitemapPhaseSummary {
+  status: IngestionPhaseStatus;
+  duration_ms: number;
+  ingested: number;
+}
+
+export interface VideoPhaseSummary {
+  status: IngestionPhaseStatus;
+  duration_ms: number;
+  channels_attempted: number;
+  channels_succeeded: number;
+  channels_failed: number;
+  channels_skipped: number;
+  ingested: number;
+  skipped: number;
+  errors: number;
+}
+
+export interface IngestionPhasesSummary {
+  feeds: FeedPhaseSummary;
+  repairs: RepairPhaseSummary;
+  images: ImagePhaseSummary;
+  sitemap: SitemapPhaseSummary;
+  videos: VideoPhaseSummary;
+}
+
+export type IngestionRunStatus = 'ok' | 'partial' | 'failed' | 'skipped';
+
+export interface IngestionRunSummary {
+  status: IngestionRunStatus;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  deadline_reached: boolean;
+  phases: IngestionPhasesSummary;
+}

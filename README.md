@@ -42,24 +42,25 @@ Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 
 Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
-| Method | Endpoint            | Auth                     | Description                                                                                                                    |
-| ------ | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/`                 | Public                   | Service metadata and endpoint list                                                                                             |
-| GET    | `/api/news`         | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
-| GET    | `/api/news/:id`     | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
-| GET    | `/api/videos`       | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
-| GET    | `/api/videos/:id`   | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
-| POST   | `/api/videos/sync`  | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
-| GET    | `/api/stats`        | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness and data-quality counters                                                         |
-| GET    | `/api/health`       | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
-| GET    | `/api/ready`        | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
-| GET    | `/v1/news`          | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
-| GET    | `/v1/videos`        | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
-| GET    | `/v1/stats`         | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
-| GET    | `/v1/public/news`   | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)               |
-| GET    | `/v1/public/videos` | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                          |
-| GET    | `/docs`             | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
-| GET    | `/v1/docs`          | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
+| Method | Endpoint             | Auth                     | Description                                                                                                                    |
+| ------ | -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/`                  | Public                   | Service metadata and endpoint list                                                                                             |
+| GET    | `/api/news`          | Bearer · `internal:read` | **Internal** full-text articles (legacy page/limit pagination; `source`, `q`)                                                  |
+| GET    | `/api/news/:id`      | Bearer · `internal:read` | **Internal** full article row by ID, including `paragraphs`                                                                    |
+| GET    | `/api/videos`        | Bearer · `internal:read` | **Internal** videos (legacy page/limit pagination; `channel`, `category`, `q`)                                                 |
+| GET    | `/api/videos/:id`    | Bearer · `internal:read` | Video by numeric ID or YouTube video ID                                                                                        |
+| POST   | `/api/videos/sync`   | Bearer · `internal:read` | Trigger a synchronous video feed ingestion (`409` if already running, `429` during cooldown)                                   |
+| GET    | `/api/stats`         | Bearer · `internal:read` | Aggregate counts, runtime metrics, freshness, data-quality counters and last ingestion run summary                             |
+| GET    | `/api/stats/sources` | Bearer · `internal:read` | Persisted per-source ingestion health and backoff state (news feeds and video channels)                                        |
+| GET    | `/api/health`        | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                      |
+| GET    | `/api/ready`         | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                    |
+| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
+| GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
+| GET    | `/v1/stats`          | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
+| GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)               |
+| GET    | `/v1/public/videos`  | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                          |
+| GET    | `/docs`              | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
+| GET    | `/v1/docs`           | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
 
 Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/public/news`, `/v1/public/videos`) need no credentials. The public feeds are summary-only aliases of the `/v1` feeds and stay under the global rate limiter. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
 
@@ -118,13 +119,16 @@ Every response carries an `X-Request-Id` header. A syntactically valid inbound i
 
 ### Monitoring and alerting
 
-External alerting is not wired up in this repo (no Sentry/OTel/Prometheus), so hook the built-in signals into Render notifications or your own tooling:
+External observability platforms (Sentry/OTel/Prometheus) are not wired up; the scrape worker can POST failed or deadline-truncated runs to an optional `ALERT_WEBHOOK_URL` (Slack- or Discord-compatible JSON), or hook the built-in signals into Render notifications or your own tooling:
 
 - Poll `/api/ready` and page on `503` (database unreachable).
 - Poll `/api/stats` (bearer key required) and alert on `freshness.articles.stale` / `freshness.videos.stale`. `freshness.*.lag_seconds` is the current ingestion delay; a feed with no ingested data reports `lag_seconds: null` and `stale: true` (no data is not healthy). The threshold is `FRESHNESS_MAX_AGE_MS` (default 2 hours).
 - Use `X-Request-Id` to correlate a support report with the matching access-log line or 5xx error.
 - Track the data-quality counters on `/api/stats`: `articles.missing_date`, `articles.empty_content` and `videos.missing_date`. Rising `empty_content`/`missing_date` means extraction or repair is falling behind.
 - `/api/stats` `runtime` (`uptime_seconds`, `process_started_at`, `memory_rss_mb`, `node_version`, `requests_total`, `requests_by_status`) describes the current process only: the counters are in-memory and reset on every deploy/restart, so treat them as process-local signals rather than durable metrics.
+- `/api/stats` `ingestion` holds the last persisted ingestion run (`status`: `ok`/`partial`/`failed`, duration, `deadline_reached`, and per-phase counts for feeds, content repairs, image backfill, sitemap and videos). A run with no successful configured news feed or video channel exits `npm run scrape` with code `1`; partial failures and deadline truncation exit `0` but stay visible in `ingestion`.
+- `/api/stats/sources` returns the worker-persisted per-source health and backoff snapshot (`kind: 'news' | 'video'` keeps feeds and channels with the same name apart). Persisting it in `runtime_state` is what makes backoff survive the hourly worker's fresh process and lets the web service serve the same view.
+- The scrape worker takes a Postgres-backed lease (`runtime_state` key `ingestion_lease`) for the deadline window plus 10 minutes before doing any work. An overlapping cron or manual `npm run scrape` returns status `skipped` without touching data or overwriting `ingestion_last_run`; a crashed run's lease expires so a later tick can proceed, and a release only deletes a lease still owned by that run.
 
 ### Pagination
 
@@ -293,6 +297,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 | `FRESHNESS_MAX_AGE_MS`   | No                                               | `7200000` (2 h)                                         | Ingestion lag above which `/api/stats` marks a feed `stale`                                                                            |
 | `INGESTION_DEADLINE_MS`  | No                                               | `2700000` (45 min)                                      | Wall-clock budget per ingestion cycle; stops starting new work when reached                                                            |
 | `SCRAPER_USER_AGENT`     | No                                               | browser-like Chrome UA                                  | User-Agent override for all scraper HTTP requests                                                                                      |
+| `ALERT_WEBHOOK_URL`      | No                                               | unset (disabled)                                        | Optional Slack/Discord-compatible webhook for failed or deadline-truncated scrape runs                                                 |
 
 ## Deploy to Render
 
@@ -306,7 +311,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 Setup:
 
 1. Click the button above, or on Render choose **New → Blueprint** and connect this repo.
-2. Provide `DATABASE_URL` and `API_KEY` when prompted. The Blueprint sets the public `CORS_ORIGIN` (`https://salonedaily.sl,https://sl-news.vercel.app`) and `BETTER_AUTH_URL` (`https://sl-news.vercel.app` until the custom domain is live); keep them in sync with the Vercel origin when D2 resolves. Optional values: `BETTER_AUTH_JWKS_URL` (JWKS override), `STATIC_KEY_SCOPES`, `BETTER_AUTH_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`. **Production needs at least one of `API_KEY` or `BETTER_AUTH_URL`**: the server fails fast at boot without either, and serves 401 instead of 500 when a credential is missing or invalid. The scrape worker still runs without API credentials.
+2. Provide `DATABASE_URL` and `API_KEY` when prompted. The Blueprint sets the public `CORS_ORIGIN` (`https://salonedaily.sl,https://sl-news.vercel.app`) and `BETTER_AUTH_URL` (`https://sl-news.vercel.app` until the custom domain is live); keep them in sync with the Vercel origin when D2 resolves. Optional values: `BETTER_AUTH_JWKS_URL` (JWKS override), `STATIC_KEY_SCOPES`, `BETTER_AUTH_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`, `ALERT_WEBHOOK_URL`. **Production needs at least one of `API_KEY` or `BETTER_AUTH_URL`**: the server fails fast at boot without either, and serves 401 instead of 500 when a credential is missing or invalid. The scrape worker still runs without API credentials.
 3. **The cron service needs a paid plan.** Render does not offer free cron jobs; the blueprint uses `plan: starter` (smallest paid plan). The web service can stay on the free plan, which spins down after inactivity.
 4. Deploy. The web build applies committed migrations with `prisma migrate deploy` before compiling.
 

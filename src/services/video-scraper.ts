@@ -5,6 +5,7 @@ import { normalizeArticleUrl } from '../utils/url.js';
 import { toWatchUrl } from '../utils/videoUrl.js';
 import { parsePublishedDate, PubDateSource } from '../utils/dates.js';
 import { fetchWithRetry, USER_AGENT, sleep } from '../utils/http.js';
+import { recordSourceFailure, recordSourceSuccess } from './source-health.js';
 import logger from '../logger.js';
 
 export interface ParsedVideo {
@@ -81,10 +82,12 @@ export async function syncYouTubeChannel(
   ingested: number;
   skipped: number;
   errors: number;
+  feedOk: boolean;
 }> {
   let ingested = 0;
   let skipped = 0;
   let errors = 0;
+  let feedOk = false;
 
   const feedUrl = getYouTubeFeedUrl(source.channelId);
   logger.info({ channel: source.name, feedUrl }, 'Syncing YouTube channel feed');
@@ -97,6 +100,8 @@ export async function syncYouTubeChannel(
     );
 
     const videos = parseYouTubeAtomFeed(String(data), source.category);
+    feedOk = true;
+    recordSourceSuccess(source.name, Date.now(), 'video');
     logger.info({ channel: source.name, count: videos.length }, 'Found videos in YouTube feed');
 
     // One batched lookup for the whole channel instead of a findUnique per video.
@@ -145,25 +150,36 @@ export async function syncYouTubeChannel(
     }
   } catch (feedError) {
     errors++;
+    recordSourceFailure(source.name, feedError, Date.now(), 'video');
     logger.error({ channel: source.name, error: feedError }, 'Failed to fetch YouTube feed');
   }
 
-  return { ingested, skipped, errors };
+  return { ingested, skipped, errors, feedOk };
 }
 
 export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise<{
   totalIngested: number;
   totalSkipped: number;
   totalErrors: number;
+  channelsAttempted: number;
+  channelsSucceeded: number;
+  channelsFailed: number;
+  channelsSkipped: number;
 }> {
   logger.info('Starting Sierra Leone Video Ingestion Cycle');
 
   let totalIngested = 0;
   let totalSkipped = 0;
   let totalErrors = 0;
+  let channelsAttempted = 0;
+  let channelsSucceeded = 0;
+  let channelsFailed = 0;
+  let channelsSkipped = 0;
 
-  for (const source of SIERRA_LEONE_VIDEO_SOURCES) {
+  for (let index = 0; index < SIERRA_LEONE_VIDEO_SOURCES.length; index += 1) {
+    const source = SIERRA_LEONE_VIDEO_SOURCES[index];
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      channelsSkipped += SIERRA_LEONE_VIDEO_SOURCES.length - index;
       logger.warn(
         { channel: source.name, deadlineAt },
         'Ingestion deadline reached; skipping remaining video channels',
@@ -171,7 +187,10 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
       break;
     }
 
-    const { ingested, skipped, errors } = await syncYouTubeChannel(source, deadlineAt);
+    channelsAttempted += 1;
+    const { ingested, skipped, errors, feedOk } = await syncYouTubeChannel(source, deadlineAt);
+    if (feedOk) channelsSucceeded += 1;
+    else channelsFailed += 1;
     totalIngested += ingested;
     totalSkipped += skipped;
     totalErrors += errors;
@@ -182,5 +201,13 @@ export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise
 
   logger.info({ totalIngested, totalSkipped, totalErrors }, 'Sierra Leone Video Ingestion Cycle Complete');
 
-  return { totalIngested, totalSkipped, totalErrors };
+  return {
+    totalIngested,
+    totalSkipped,
+    totalErrors,
+    channelsAttempted,
+    channelsSucceeded,
+    channelsFailed,
+    channelsSkipped,
+  };
 }

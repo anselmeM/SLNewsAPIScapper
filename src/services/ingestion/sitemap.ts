@@ -130,12 +130,12 @@ async function ingestSitemapUrl(url: string, deadlineAt: number): Promise<boolea
  * gradually backfilled instead of being starved by always re-scanning the same
  * newest-50 window.
  */
-export async function scrapeTelegraphFromSitemap(deadlineAt: number): Promise<void> {
+export async function scrapeTelegraphFromSitemap(deadlineAt: number): Promise<number> {
   let ingested = 0;
   try {
     if (Date.now() >= deadlineAt) {
       logger.warn({ deadlineAt }, 'Ingestion deadline reached; skipping sitemap walk');
-      return;
+      return 0;
     }
 
     const existingLinks = await loadExistingLinks(deadlineAt);
@@ -171,11 +171,11 @@ export async function scrapeTelegraphFromSitemap(deadlineAt: number): Promise<vo
         if (existingLinks.has(url)) continue;
         if (ingested >= SITEMAP_MAX_INGEST_PER_RUN) {
           logger.info({ ingested }, 'Sitemap ingest cap reached; remaining articles will be picked up on later runs');
-          return;
+          return ingested;
         }
         if (Date.now() >= deadlineAt) {
           logger.warn({ ingested, deadlineAt }, 'Ingestion deadline reached; skipping remaining sitemap items');
-          return;
+          return ingested;
         }
         if (await ingestSitemapUrl(url, deadlineAt)) {
           existingLinks.add(url);
@@ -188,4 +188,5 @@ export async function scrapeTelegraphFromSitemap(deadlineAt: number): Promise<vo
   } catch (err) {
     logger.error({ err }, 'Sitemap scrape failed');
   }
+  return ingested;
 }

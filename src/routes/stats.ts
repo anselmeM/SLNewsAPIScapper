@@ -2,9 +2,10 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../db.js';
 import logger from '../logger.js';
 import { positiveIntFromEnv, runtimeMetrics } from '../observability.js';
-import { sourceHealthSnapshot } from '../services/source-health.js';
+import { getSourceHealthSnapshot } from '../services/source-health-store.js';
 import { acknowledgeImageBackfill, imageBackfillSnapshot } from '../services/image-metrics.js';
 import { getRuntimeState, putRuntimeState } from '../services/runtime-state.js';
+import { getIngestionRunSummary } from '../services/ingestion/run-summary.js';
 
 const router = Router();
 
@@ -49,7 +50,7 @@ function freshness(latestIngestedAt: Date | null | undefined): Freshness {
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Real-time statistics across articles and video feeds
+ *         description: Statistics across articles/videos, runtime metrics, freshness, image backfill and the last ingestion run summary
  *       401:
  *         description: Unauthorized
  */
@@ -104,6 +105,7 @@ router.get('/', async (_req: Request, res: Response) => {
       status: 'ok',
       timestamp: new Date().toISOString(),
       runtime: runtimeMetrics(),
+      ingestion: await getIngestionRunSummary(),
       image_backfill: (await getRuntimeState('image_backfill')) ?? imageBackfillSnapshot(),
       articles: {
         total: totalArticles,
@@ -136,14 +138,20 @@ router.get('/', async (_req: Request, res: Response) => {
  * /api/stats/sources:
  *   get:
  *     summary: Per-source ingestion health and backoff state
+ *     description: Persisted snapshot written by the scrape worker, including news feeds and video channels.
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Health of each feed seen by the worker
+ *         description: Persisted health of each news feed and video channel seen by the worker
  */
-router.get('/sources', (_req: Request, res: Response) => {
-  res.json({ updated_at: new Date().toISOString(), sources: sourceHealthSnapshot() });
+router.get('/sources', async (_req: Request, res: Response) => {
+  try {
+    res.json(await getSourceHealthSnapshot());
+  } catch (error) {
+    logger.error(error, 'Failed to read source health');
+    res.status(500).json({ error: 'Failed to read source health' });
+  }
 });
 
 /**

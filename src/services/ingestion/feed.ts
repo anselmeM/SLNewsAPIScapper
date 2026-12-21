@@ -20,7 +20,14 @@ import {
   paragraphsFromHtml,
   resolveFeedImage,
 } from './content.js';
-import type { ContentRepairContext, ExistingArticleMeta, FeedItem, IngestionRunContext, PendingItem } from './types.js';
+import type {
+  ContentRepairContext,
+  ExistingArticleMeta,
+  FeedItem,
+  FeedPassResult,
+  IngestionRunContext,
+  PendingItem,
+} from './types.js';
 
 const parser = new Parser();
 const MAX_IMAGE_FETCHES_PER_RUN = 10;
@@ -92,7 +99,7 @@ async function updateExistingArticle(
   title: string,
   context: IngestionRunContext,
   contentRepairs: ContentRepairContext,
-): Promise<void> {
+): Promise<boolean> {
   // Fill only metadata that is still missing, using the feed item we already
   // fetched. Existing values are never overwritten.
   const updateData: Record<string, unknown> = {};
@@ -130,7 +137,9 @@ async function updateExistingArticle(
   if (Object.keys(updateData).length > 0) {
     await prisma.article.update({ where: { id: existing.id }, data: updateData });
     logger.trace({ id: existing.id, title: title.slice(0, 50) }, 'Backfilled article meta');
+    return true;
   }
+  return false;
 }
 
 async function createArticle(
@@ -184,7 +193,7 @@ async function ingestSource(
   source: (typeof SIERRA_LEONE_SOURCES)[number],
   context: IngestionRunContext,
   dedupeIndex: DedupeIndex,
-): Promise<void> {
+): Promise<{ created: number; updated: number; failed_items: number }> {
   logger.info({ source: source.name }, 'Checking feed');
   const feedResponse = await fetchWithRetry(source.feedUrl, {
     timeout: FEED_TIMEOUT_MS,
@@ -195,25 +204,41 @@ async function ingestSource(
 
   const pendingItems = dedupePending(source.name, pendingFeedItems(feed.items as FeedItem[]), dedupeIndex);
   const existingByLink = await loadExisting(pendingItems.map((pending) => pending.link));
+  const counts = { created: 0, updated: 0, failed_items: 0 };
 
   for (const { item, link, title } of pendingItems) {
     try {
       const existing = existingByLink.get(link);
       if (existing) {
-        await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
+        const updated = await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
+        if (updated) counts.updated += 1;
         continue;
       }
       await createArticle(item, link, title, source.name, source.contentSelector);
+      counts.created += 1;
     } catch (itemError) {
+      counts.failed_items += 1;
       logger.warn({ title, error: itemError }, 'Error ingesting article');
     }
   }
+  return counts;
 }
 
 /** One pass over every configured RSS source, sharing the run's budgets. */
-export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: DedupeIndex): Promise<void> {
+export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: DedupeIndex): Promise<FeedPassResult> {
+  const totals: FeedPassResult = {
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    skipped: 0,
+    created: 0,
+    updated: 0,
+    failed_items: 0,
+    deadline_reached: false,
+  };
   for (const source of SIERRA_LEONE_SOURCES) {
     if (Date.now() >= context.deadlineAt) {
+      totals.deadline_reached = true;
       logger.warn(
         { source: source.name, deadlineAt: context.deadlineAt },
         'Ingestion deadline reached; skipping remaining article feeds',
@@ -222,15 +247,23 @@ export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: Ded
     }
 
     if (shouldSkipSource(source.name)) {
+      totals.skipped += 1;
       logger.warn({ source: source.name }, 'Skipping feed during backoff');
       continue;
     }
 
+    totals.attempted += 1;
     try {
-      await ingestSource(source, context, dedupeIndex);
+      const counts = await ingestSource(source, context, dedupeIndex);
+      totals.succeeded += 1;
+      totals.created += counts.created;
+      totals.updated += counts.updated;
+      totals.failed_items += counts.failed_items;
     } catch (feedError) {
+      totals.failed += 1;
       recordSourceFailure(source.name, feedError);
       logger.error({ source: source.name, error: feedError }, 'Error reading feed');
     }
   }
+  return totals;
 }

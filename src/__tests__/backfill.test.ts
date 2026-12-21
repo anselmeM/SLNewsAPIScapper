@@ -24,7 +24,7 @@ vi.mock('../logger.js', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn() },
 }));
 
-let backfillImages: (deadlineAt: number) => Promise<void>;
+let backfillImages: (deadlineAt: number) => Promise<unknown>;
 let logger: { error: ReturnType<typeof vi.fn> };
 const mocks: {
   count: ReturnType<typeof vi.fn>;

@@ -130,6 +130,19 @@ describe('validateRuntimeEnv', () => {
     expect(result).toEqual({ errors: [], warnings: [] });
   });
 
+  it('warns about a malformed or non-http ALERT_WEBHOOK_URL instead of failing boot', () => {
+    for (const ALERT_WEBHOOK_URL of ['not a url', 'ftp://hooks.example.test/abc']) {
+      const result = validateRuntimeEnv(validProductionEnv({ ALERT_WEBHOOK_URL }));
+
+      expect(result.errors).toEqual([]);
+      expect(result.warnings).toEqual([expect.stringContaining('ALERT_WEBHOOK_URL')]);
+    }
+    expect(validateRuntimeEnv(validProductionEnv({ ALERT_WEBHOOK_URL: 'https://hooks.example.test/abc' }))).toEqual({
+      errors: [],
+      warnings: [],
+    });
+  });
+
   it('reports every independent error at once', () => {
     const result = validateRuntimeEnv({ NODE_ENV: 'staging', PORT: 'abc' });
 

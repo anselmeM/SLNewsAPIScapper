@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { parseYouTubeAtomFeed, syncYouTubeChannel, runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
 import { prisma } from '../db.js';
+import { __resetSourceHealth, sourceHealthSnapshot } from '../services/source-health.js';
 
 vi.mock('../db.js', () => ({
   prisma: {
@@ -96,6 +97,7 @@ function videoMocks() {
 describe('video-scraper', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetSourceHealth();
     (axios.get as Mock).mockReset();
     const { findMany, upsert } = videoMocks();
     findMany.mockReset().mockResolvedValue([]);
@@ -264,6 +266,24 @@ describe('video-scraper', () => {
 
       expect(result.errors).toBe(1);
       expect(result.ingested).toBe(0);
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({
+          source: 'Failing Channel',
+          kind: 'video',
+          failures: 1,
+          lastError: expect.any(String),
+        }),
+      );
+    });
+
+    it('records successful video channels separately from news sources', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+
+      await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({ source: 'AYV News Sierra Leone', kind: 'video', failures: 0 }),
+      );
     });
   });
 
@@ -275,6 +295,10 @@ describe('video-scraper', () => {
 
       expect(stats.totalIngested).toBeGreaterThanOrEqual(1);
       expect(stats.totalErrors).toBe(0);
+      expect(stats.channelsAttempted).toBe(8);
+      expect(stats.channelsSucceeded).toBe(8);
+      expect(stats.channelsFailed).toBe(0);
+      expect(stats.channelsSkipped).toBe(0);
     });
 
     it('skips all channels when the deadline has already passed', async () => {
@@ -284,7 +308,15 @@ describe('video-scraper', () => {
 
       expect(axios.get).not.toHaveBeenCalled();
       expect(videoMocks().findMany).not.toHaveBeenCalled();
-      expect(stats).toEqual({ totalIngested: 0, totalSkipped: 0, totalErrors: 0 });
+      expect(stats).toEqual({
+        totalIngested: 0,
+        totalSkipped: 0,
+        totalErrors: 0,
+        channelsAttempted: 0,
+        channelsSucceeded: 0,
+        channelsFailed: 0,
+        channelsSkipped: 8,
+      });
     });
   });
 });

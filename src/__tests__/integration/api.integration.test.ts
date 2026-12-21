@@ -281,7 +281,7 @@ describeIf('real-Postgres API integration', () => {
       SELECT table_name, column_name, data_type
       FROM information_schema.columns
       WHERE table_schema = 'public'
-        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage')
+        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage', 'runtime_state')
     `;
     const columnNames = new Set(columns.map((column) => `${column.table_name}.${column.column_name}`));
     for (const expected of [
@@ -292,6 +292,9 @@ describeIf('real-Postgres API integration', () => {
       'Video.publishedAtSource',
       'ApiKey.keyHash',
       'ApiKeyUsage.requests',
+      'runtime_state.key',
+      'runtime_state.value',
+      'runtime_state.updated_at',
     ]) {
       expect(columnNames.has(expected)).toBe(true);
     }
@@ -304,7 +307,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(4);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(5);
   });
 
   beforeEach(async () => {
@@ -314,6 +317,7 @@ describeIf('real-Postgres API integration', () => {
     await prisma.apiKey.deleteMany();
     await prisma.article.deleteMany();
     await prisma.video.deleteMany();
+    await prisma.runtimeState.deleteMany({ where: { key: { in: ['ingestion_lease', 'integration_runtime_check'] } } });
     seeded = await seedData();
   });
 
@@ -506,6 +510,42 @@ describeIf('real-Postgres API integration', () => {
     // Rows were just created, so the default 2h freshness window is not stale.
     expect(res.body.freshness.articles.stale).toBe(false);
     expect(res.body.freshness.videos.stale).toBe(false);
+  });
+
+  it('enforces the cross-process ingestion lease atomically and expires stale leases', async () => {
+    const { acquireIngestionLease, releaseIngestionLease } = await import('../../services/ingestion/run-lease.js');
+    const now = Date.now();
+    const first = await acquireIngestionLease(60_000, now);
+    expect(first).not.toBeNull();
+    if (!first) return;
+    try {
+      // A concurrent process cannot take an unexpired lease.
+      await expect(acquireIngestionLease(60_000, now + 1_000)).resolves.toBeNull();
+      // Once expired, the next process can take it.
+      const stolen = await acquireIngestionLease(60_000, now + 60_001);
+      expect(stolen).not.toBeNull();
+      if (!stolen) return;
+      // The old owner's release must not delete the new owner's lease.
+      await releaseIngestionLease(first);
+      await expect(acquireIngestionLease(60_000, now + 60_002)).resolves.toBeNull();
+      await releaseIngestionLease(stolen);
+
+      const afterRelease = await acquireIngestionLease(30_000, now + 60_003);
+      expect(afterRelease).not.toBeNull();
+      if (afterRelease) await releaseIngestionLease(afterRelease);
+    } finally {
+      await releaseIngestionLease(first);
+    }
+  });
+
+  it('persists runtime state snapshots through the Prisma model', async () => {
+    const { getRuntimeState, putRuntimeState } = await import('../../services/runtime-state.js');
+    try {
+      await putRuntimeState('integration_runtime_check', { ok: true, count: 2 });
+      await expect(getRuntimeState('integration_runtime_check')).resolves.toEqual({ ok: true, count: 2 });
+    } finally {
+      await prisma.runtimeState.deleteMany({ where: { key: 'integration_runtime_check' } });
+    }
   });
 
   it('enforces Article.link uniqueness through upsert (real unique index)', async () => {
