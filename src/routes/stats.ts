@@ -60,11 +60,13 @@ router.get('/', async (_req: Request, res: Response) => {
       totalArticles,
       articlesBySource,
       latestArticle,
+      latestArticleIngested,
       missingDateArticles,
       emptyContentArticles,
       totalVideos,
       videosByChannel,
       latestVideo,
+      latestVideoIngested,
       missingDateVideos,
     ] = await Promise.all([
       prisma.article.count(),
@@ -74,7 +76,11 @@ router.get('/', async (_req: Request, res: Response) => {
       }),
       prisma.article.findFirst({
         orderBy: { pubDate: 'desc' },
-        select: { pubDate: true, createdAt: true },
+        select: { pubDate: true },
+      }),
+      prisma.article.findFirst({
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
       }),
       prisma.article.count({ where: { pubDateSource: 'missing' } }),
       prisma.article.count({ where: { contentSource: { in: ['empty', 'summary'] } } }),
@@ -85,7 +91,11 @@ router.get('/', async (_req: Request, res: Response) => {
       }),
       prisma.video.findFirst({
         orderBy: { publishedAt: 'desc' },
-        select: { publishedAt: true, createdAt: true },
+        select: { publishedAt: true },
+      }),
+      prisma.video.findFirst({
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
       }),
       prisma.video.count({ where: { publishedAtSource: 'missing' } }),
     ]);
@@ -111,7 +121,7 @@ router.get('/', async (_req: Request, res: Response) => {
         total: totalArticles,
         by_source: articleSourceCounts,
         latest_pub_date: latestArticle?.pubDate ?? null,
-        latest_ingested_at: latestArticle?.createdAt ?? null,
+        latest_ingested_at: latestArticleIngested?.createdAt ?? null,
         missing_date: missingDateArticles,
         empty_content: emptyContentArticles,
       },
@@ -119,12 +129,12 @@ router.get('/', async (_req: Request, res: Response) => {
         total: totalVideos,
         by_channel: videoChannelCounts,
         latest_published_at: latestVideo?.publishedAt ?? null,
-        latest_ingested_at: latestVideo?.createdAt ?? null,
+        latest_ingested_at: latestVideoIngested?.createdAt ?? null,
         missing_date: missingDateVideos,
       },
       freshness: {
-        articles: freshness(latestArticle?.createdAt),
-        videos: freshness(latestVideo?.createdAt),
+        articles: freshness(latestArticleIngested?.createdAt),
+        videos: freshness(latestVideoIngested?.createdAt),
       },
     });
   } catch (error) {

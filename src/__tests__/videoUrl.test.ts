@@ -22,6 +22,7 @@ describe('toWatchUrl', () => {
 
   it('leaves non-YouTube URLs and bad ids alone', () => {
     expect(toWatchUrl('https://example.com/x', ID)).toBe('https://example.com/x');
+    expect(toWatchUrl('https://notyoutube.com/@channel', ID)).toBe('https://notyoutube.com/@channel');
     expect(toWatchUrl(WATCH, 'not-an-id')).toBe(WATCH);
   });
 });

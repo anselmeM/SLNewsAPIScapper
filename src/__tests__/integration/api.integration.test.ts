@@ -296,7 +296,10 @@ describeIf('real-Postgres API integration', () => {
       'ApiKey.keyHash',
       'ApiKeyUsage.requests',
       'Article.topics',
+      'Article.teams',
       'Video.topics',
+      'Video.teams',
+      'Video.isShort',
       'runtime_state.key',
       'runtime_state.value',
       'runtime_state.updated_at',
@@ -312,7 +315,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(6);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(7);
   });
 
   beforeEach(async () => {

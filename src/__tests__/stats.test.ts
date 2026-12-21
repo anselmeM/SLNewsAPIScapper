@@ -158,9 +158,32 @@ describe('GET /api/stats', () => {
     expect(res.body.freshness.videos.stale).toBe(false);
   });
 
+  it('derives latest_ingested_at and freshness from max createdAt, not newest-published row', async () => {
+    const latestIngestedAt = new Date(Date.now() - 30_000);
+    const stalePublishedIngestedAt = new Date(Date.now() - 3 * HOUR_MS);
+    articleFindFirst.mockImplementation((args?: { orderBy?: { createdAt?: string; pubDate?: string } }) => {
+      if (args?.orderBy?.createdAt === 'desc') return Promise.resolve({ createdAt: latestIngestedAt });
+      if (args?.orderBy?.pubDate === 'desc') {
+        return Promise.resolve({ pubDate: new Date('2026-09-05T12:00:00Z'), createdAt: stalePublishedIngestedAt });
+      }
+      return Promise.resolve(null);
+    });
+
+    const res = await app.get('/api/stats').set(AUTH);
+
+    expect(res.status).toBe(200);
+    expect(res.body.articles.latest_ingested_at).toBe(latestIngestedAt.toISOString());
+    expect(res.body.freshness.articles).toEqual({
+      latest_ingested_at: latestIngestedAt.toISOString(),
+      lag_seconds: expect.any(Number),
+      stale: false,
+    });
+    expect(res.body.articles.latest_pub_date).toBe('2026-09-05T12:00:00.000Z');
+  });
+
   it('flags a stale article feed when the latest ingestion exceeds FRESHNESS_MAX_AGE_MS', async () => {
     const oldIngestedAt = new Date(Date.now() - 3 * HOUR_MS);
-    articleFindFirst.mockResolvedValueOnce({ pubDate: new Date('2026-09-05T12:00:00Z'), createdAt: oldIngestedAt });
+    articleFindFirst.mockResolvedValue({ pubDate: new Date('2026-09-05T12:00:00Z'), createdAt: oldIngestedAt });
 
     const res = await app.get('/api/stats').set(AUTH);
     expect(res.status).toBe(200);
@@ -195,8 +218,8 @@ describe('GET /api/stats', () => {
   });
 
   it('reports empty feeds as stale with a null lag (no data is not healthy)', async () => {
-    articleFindFirst.mockResolvedValueOnce(null);
-    videoFindFirst.mockResolvedValueOnce(null);
+    articleFindFirst.mockResolvedValue(null);
+    videoFindFirst.mockResolvedValue(null);
 
     const res = await app.get('/api/stats').set(AUTH);
     expect(res.status).toBe(200);
@@ -211,7 +234,7 @@ describe('GET /api/stats', () => {
     process.env.FRESHNESS_MAX_AGE_MS = '60000';
     try {
       const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000);
-      articleFindFirst.mockResolvedValueOnce({ pubDate: new Date('2026-09-05T12:00:00Z'), createdAt: twoMinutesAgo });
+      articleFindFirst.mockResolvedValue({ pubDate: new Date('2026-09-05T12:00:00Z'), createdAt: twoMinutesAgo });
 
       const res = await app.get('/api/stats').set(AUTH);
       expect(res.status).toBe(200);

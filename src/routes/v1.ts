@@ -20,6 +20,7 @@ const ARTICLE_META_SELECT = {
   source: true,
   category: true,
   topics: true,
+  teams: true,
   link: true,
   pubDate: true,
 } as const;
@@ -144,8 +145,9 @@ const ARTICLE_META_SELECT = {
  *                           type: string
  *                         description: |
  *                           Follow ids the story is about (`league:spl`,
- *                           `team:leone-stars`), derived from the headline and
- *                           summary. Empty when no followable subject matched.
+ *                           `team:leone-stars`), persisted at ingest and re-derived
+ *                           from the headline and summary as a fallback. Empty when
+ *                           no followable subject matched.
  *                 meta:
  *                   type: object
  *                   required: [page, page_size, total, has_more, next_cursor]

@@ -95,6 +95,23 @@ const router = Router();
  *                     type: object
  *                     required: [id, video_id, title, summary, source, category, url, thumbnail_url, published_at]
  *                     properties:
+ *                       category:
+ *                         type: array
+ *                         items:
+ *                           type: string
+ *                       topics:
+ *                         type: array
+ *                         items:
+ *                           type: string
+ *                         description: Canonical topic slugs derived from channel categories
+ *                       teams:
+ *                         type: array
+ *                         items:
+ *                           type: string
+ *                         description: Follow ids (team/league) derived from the title and description
+ *                       is_short:
+ *                         type: boolean
+ *                         description: True when the Atom link points at a YouTube Shorts URL
  *                       summary:
  *                         type: string
  *                         nullable: true

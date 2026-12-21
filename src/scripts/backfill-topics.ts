@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { prisma } from '../db.js';
 import { topicsForCategories } from '../config/taxonomy.js';
+import { tagsForText } from '../services/team-tags.js';
 
 const dryRun = process.argv.includes('--dry-run');
 const BATCH_SIZE = 500;
@@ -11,6 +12,10 @@ interface BackfillResult {
   unchanged: number;
 }
 
+function sameList(left: readonly string[], right: readonly string[] | null | undefined): boolean {
+  return left.length === (right?.length ?? 0) && left.every((value, index) => value === right?.[index]);
+}
+
 async function backfillArticles(): Promise<BackfillResult> {
   const totals: BackfillResult = { scanned: 0, updated: 0, unchanged: 0 };
   let cursor = 0;
@@ -19,19 +24,22 @@ async function backfillArticles(): Promise<BackfillResult> {
       where: { id: { gt: cursor } },
       orderBy: { id: 'asc' },
       take: BATCH_SIZE,
-      select: { id: true, category: true, topics: true },
+      select: { id: true, title: true, description: true, category: true, topics: true, teams: true },
     });
     if (rows.length === 0) break;
     for (const row of rows) {
       cursor = row.id;
       totals.scanned += 1;
-      const desired = topicsForCategories(row.category);
-      if (JSON.stringify(desired) === JSON.stringify(row.topics)) {
+      const topics = topicsForCategories(row.category);
+      const teams = tagsForText(row.title, row.description);
+      if (sameList(topics, row.topics) && sameList(teams, row.teams)) {
         totals.unchanged += 1;
         continue;
       }
       totals.updated += 1;
-      if (!dryRun) await prisma.article.update({ where: { id: row.id }, data: { topics: desired } });
+      if (!dryRun) {
+        await prisma.article.update({ where: { id: row.id }, data: { topics, teams } });
+      }
     }
   }
   return totals;
@@ -45,19 +53,22 @@ async function backfillVideos(): Promise<BackfillResult> {
       where: { id: { gt: cursor } },
       orderBy: { id: 'asc' },
       take: BATCH_SIZE,
-      select: { id: true, category: true, topics: true },
+      select: { id: true, title: true, description: true, category: true, topics: true, teams: true },
     });
     if (rows.length === 0) break;
     for (const row of rows) {
       cursor = row.id;
       totals.scanned += 1;
-      const desired = topicsForCategories(row.category);
-      if (JSON.stringify(desired) === JSON.stringify(row.topics)) {
+      const topics = topicsForCategories(row.category);
+      const teams = tagsForText(row.title, row.description);
+      if (sameList(topics, row.topics) && sameList(teams, row.teams)) {
         totals.unchanged += 1;
         continue;
       }
       totals.updated += 1;
-      if (!dryRun) await prisma.video.update({ where: { id: row.id }, data: { topics: desired } });
+      if (!dryRun) {
+        await prisma.video.update({ where: { id: row.id }, data: { topics, teams } });
+      }
     }
   }
   return totals;

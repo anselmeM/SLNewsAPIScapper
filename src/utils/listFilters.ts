@@ -195,6 +195,7 @@ export function toArticleMeta(article: {
   source: string;
   category: string[];
   topics?: string[];
+  teams?: string[];
   link: string;
   pubDate: Date;
 }) {
@@ -207,9 +208,8 @@ export function toArticleMeta(article: {
     topics: article.topics ?? [],
     url: article.link,
     published_at: article.pubDate,
-    // Follow ids the story is about, derived from its text because the feeds
-    // carry no such metadata. Additive: consumers that ignore it are unaffected.
-    teams: tagsForText(article.title, article.description),
+    // Prefer the persisted tags; fall back to deriving for rows awaiting backfill.
+    teams: article.teams?.length ? article.teams : tagsForText(article.title, article.description),
   };
 }
 
@@ -222,6 +222,8 @@ export function toVideoMeta(video: {
   channelTitle: string;
   category: string[];
   topics?: string[];
+  teams?: string[];
+  isShort?: boolean;
   url: string;
   thumbnailUrl: string | null;
   publishedAt: Date;
@@ -234,6 +236,8 @@ export function toVideoMeta(video: {
     source: video.channelTitle,
     category: video.category,
     topics: video.topics ?? [],
+    teams: video.teams?.length ? video.teams : tagsForText(video.title, video.description),
+    is_short: video.isShort ?? false,
     url: toWatchUrl(video.url, video.videoId),
     thumbnail_url: video.thumbnailUrl,
     published_at: video.publishedAt,

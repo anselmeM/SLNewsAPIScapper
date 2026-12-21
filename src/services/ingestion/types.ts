@@ -27,6 +27,7 @@ export interface ExistingArticleMeta {
   description: string | null;
   category: string[];
   topics?: string[];
+  teams?: string[];
   createdAt?: Date;
   source: string;
   paragraphs: string[];
@@ -119,7 +120,9 @@ export interface VideoPhaseSummary {
   channels_succeeded: number;
   channels_failed: number;
   channels_skipped: number;
+  channels_backed_off: number;
   ingested: number;
+  updated: number;
   skipped: number;
   errors: number;
 }

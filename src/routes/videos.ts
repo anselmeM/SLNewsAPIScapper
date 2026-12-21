@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
+import { loadSourceHealth, saveSourceHealth } from '../services/source-health-store.js';
 import { parsePositiveInt } from '../utils/query.js';
 import { parsePagination } from '../utils/pagination.js';
 import { buildVideoWhere, parseListFilters } from '../utils/listFilters.js';
@@ -161,12 +162,19 @@ router.post('/sync', async (_req: Request, res: Response) => {
 
   videoSyncInFlight = true;
   try {
-    const result = await runSierraLeoneVideoIngestion();
-    res.json({
-      status: 'ok',
-      message: 'Video ingestion completed',
-      result,
-    });
+    // Share the worker's persisted per-channel health so manual syncs honour
+    // existing backoff and report their results on /api/stats/sources.
+    await loadSourceHealth();
+    try {
+      const result = await runSierraLeoneVideoIngestion();
+      res.json({
+        status: 'ok',
+        message: 'Video ingestion completed',
+        result,
+      });
+    } finally {
+      await saveSourceHealth();
+    }
   } catch (error) {
     logger.error(error, 'Manual video sync failed');
     res.status(500).json({ error: 'Video ingestion failed' });

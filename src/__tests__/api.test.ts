@@ -403,6 +403,16 @@ describe('Versioned API v1', () => {
     );
   });
 
+  it('prefers persisted subject tags over re-deriving them per request', async () => {
+    const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
+    mockFindMany.mockResolvedValueOnce([{ ...metaOnlyArticles[0], title: 'Unrelated Headline', teams: ['team:lal'] }]);
+
+    const res = await app.get('/v1/news').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0].teams).toEqual(['team:lal']);
+  });
+
   it('excludes undated items on /v1 but keeps them on the legacy /api feed', async () => {
     const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
     const mockCount = prisma.article.count as ReturnType<typeof vi.fn>;

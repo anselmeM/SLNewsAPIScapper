@@ -11,6 +11,7 @@ import logger from '../../logger.js';
 import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
 import type { IngestionCacheState } from './cache.js';
 import { topicsForCategories } from '../../config/taxonomy.js';
+import { tagsForText } from '../team-tags.js';
 import {
   canRepairContent,
   contentRepairUpdate,
@@ -24,6 +25,7 @@ import {
   needsContentRepair,
   paragraphsFromHtml,
   resolveFeedImage,
+  summarizeParagraphs,
 } from './content.js';
 import type {
   ContentRepairContext,
@@ -89,6 +91,7 @@ async function loadExisting(links: string[]): Promise<Map<string, ExistingArticl
       description: true,
       category: true,
       topics: true,
+      teams: true,
       createdAt: true,
       source: true,
       paragraphs: true,
@@ -172,9 +175,22 @@ async function updateExistingArticle(
     contentRepairs.repairs++;
     const page = await fetchArticlePage(link, contentSelectorForSource(existing.source));
     Object.assign(updateData, contentRepairUpdate(page, existing, updateData.imageUrl !== undefined));
-    if (!existing.description && updateData.description === undefined && page.description) {
-      updateData.description = page.description;
+    if (!existing.description && updateData.description === undefined) {
+      const fallbackDescription = page.description ?? summarizeParagraphs(page.paragraphs);
+      if (fallbackDescription) updateData.description = fallbackDescription;
     }
+  }
+
+  const effectiveTitle = typeof updateData.title === 'string' ? updateData.title : existing.title;
+  const effectiveDescription =
+    typeof updateData.description === 'string' ? updateData.description : existing.description;
+  const desiredTeams = tagsForText(effectiveTitle, effectiveDescription);
+  const existingTeams = existing.teams ?? [];
+  if (
+    desiredTeams.length !== existingTeams.length ||
+    desiredTeams.some((team, index) => team !== existingTeams[index])
+  ) {
+    updateData.teams = desiredTeams;
   }
 
   if (Object.keys(updateData).length > 0) {
@@ -203,7 +219,7 @@ async function createArticle(
   const contentAttempts = contentSource === 'empty' ? 1 : 0;
   // Prefer the feed image (free); fall back to the page og:image.
   const imageUrl = await finalizeImageUrl(resolveFeedImage(link, feedHtml) ?? page.imageUrl);
-  const description = extractDescription(item) ?? page.description;
+  const description = extractDescription(item) ?? page.description ?? summarizeParagraphs(paragraphs);
   const published = parsePublishedDate(item.pubDate);
 
   // Upsert instead of create: if an overlapping scrape run ingested this link
@@ -221,6 +237,7 @@ async function createArticle(
       description,
       category: item.categories || [],
       topics: topicsForCategories(item.categories || []),
+      teams: tagsForText(title, description),
       imageUrl,
       paragraphs,
       contentSource,
