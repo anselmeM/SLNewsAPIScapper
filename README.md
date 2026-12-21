@@ -226,27 +226,28 @@ Every stored date and body records **why** it has the value it does, so bad publ
 
 ## Scripts
 
-| Command                     | Purpose                                                                                  |
-| --------------------------- | ---------------------------------------------------------------------------------------- |
-| `npm run build`             | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                             |
-| `npm run dev`               | Start the API with watch/reload (`tsx watch src/server.ts`)                              |
-| `npm run dev:all`           | Run ingestion once, then start the API (`tsx src/index.ts`)                              |
-| `npm start`                 | Start the compiled API (`node dist/server.js`)                                           |
-| `npm run scrape`            | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                   |
-| `npm test`                  | Run the Vitest unit suite once (`vitest run`)                                            |
-| `npm run test:coverage`     | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)             |
-| `npm run typecheck`         | Typecheck the project (`tsc --noEmit`)                                                   |
-| `npm run lint`              | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)             |
-| `npm run lint:oxlint`       | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                  |
-| `npm run lint:fix`          | oxlint `--fix` followed by Prettier `--write`                                            |
-| `npm run format`            | Prettier write on `src/`                                                                 |
-| `npm run db:push`           | Push the Prisma schema without migrations (local/dev only)                               |
-| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`)                                     |
-| `npm run db:baseline`       | Mark the baseline migration as applied (existing databases only)                         |
-| `npm run keys:create`       | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`) |
-| `npm run keys:list`         | List customer keys, scopes, status and today's request count                             |
-| `npm run keys:revoke`       | Revoke a customer key (`-- --id <n>`)                                                    |
-| `npm run test:integration`  | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                      |
+| Command                     | Purpose                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| `npm run build`             | Compile TypeScript to `dist/` (`tsc -p tsconfig.build.json`)                               |
+| `npm run dev`               | Start the API with watch/reload (`tsx watch src/server.ts`)                                |
+| `npm run dev:all`           | Run ingestion once, then start the API (`tsx src/index.ts`)                                |
+| `npm start`                 | Start the compiled API (`node dist/server.js`)                                             |
+| `npm run scrape`            | Run one ingestion cycle and exit (`tsx src/scrape.ts`)                                     |
+| `npm run sources:check`     | Validate configured feeds, channels, sitemaps and news selectors ([docs](docs/SOURCES.md)) |
+| `npm test`                  | Run the Vitest unit suite once (`vitest run`)                                              |
+| `npm run test:coverage`     | Unit suite with V8 coverage; enforces the configured thresholds (used in CI)               |
+| `npm run typecheck`         | Typecheck the project (`tsc --noEmit`)                                                     |
+| `npm run lint`              | oxlint then Prettier check (`oxlint src` + `prettier --check "src/**/*.ts"`)               |
+| `npm run lint:oxlint`       | oxlint only (correctness + no-unused-vars/prefer-const/no-explicit-any)                    |
+| `npm run lint:fix`          | oxlint `--fix` followed by Prettier `--write`                                              |
+| `npm run format`            | Prettier write on `src/`                                                                   |
+| `npm run db:push`           | Push the Prisma schema without migrations (local/dev only)                                 |
+| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`)                                       |
+| `npm run db:baseline`       | Mark the baseline migration as applied (existing databases only)                           |
+| `npm run keys:create`       | Create a customer API key (`-- --name "<customer>" --scopes v1:read [--expires-at ISO]`)   |
+| `npm run keys:list`         | List customer keys, scopes, status and today's request count                               |
+| `npm run keys:revoke`       | Revoke a customer key (`-- --id <n>`)                                                      |
+| `npm run test:integration`  | Real-Postgres integration suite (needs a disposable `DATABASE_URL`)                        |
 
 ## Testing
 

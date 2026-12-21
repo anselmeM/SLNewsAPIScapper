@@ -28,7 +28,8 @@
     "db:baseline": "prisma migrate resolve --applied 20261020120000_init",
     "keys:create": "tsx src/scripts/api-keys.ts create",
     "keys:list": "tsx src/scripts/api-keys.ts list",
-    "keys:revoke": "tsx src/scripts/api-keys.ts revoke"
+    "keys:revoke": "tsx src/scripts/api-keys.ts revoke",
+    "sources:check": "tsx src/scripts/sources-check.ts"
   },
   "engines": {
     "node": ">=22.12.0"

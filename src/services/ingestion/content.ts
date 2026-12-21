@@ -171,6 +171,16 @@ export function extractArticleParagraphs(html: string, selector: string): string
   return extractFallbackParagraphs(html);
 }
 
+/** True when the configured selector yields at least one non-empty paragraph. */
+export function selectorHasParagraphs(html: string, selector: string): boolean {
+  const $ = cheerio.load(html);
+  let found = false;
+  $(selector).each((_, el) => {
+    if (normalizeParagraph($(el).text())) found = true;
+  });
+  return found;
+}
+
 /** Best available page summary from og/meta description tags. */
 export function extractPageDescription(html: string): string | null {
   const $ = cheerio.load(html);

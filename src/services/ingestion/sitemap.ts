@@ -13,34 +13,15 @@ import {
   type IngestionCacheState,
   type SitemapCursorState,
 } from './cache.js';
+import { parseSitemapEntries, type SitemapEntry } from './sitemap-parser.js';
+
+export { parseSitemapEntries, parseSitemapUrls, type SitemapEntry } from './sitemap-parser.js';
 
 const SITEMAP_MAX_PAGES = 20;
 const SITEMAP_MAX_INGEST_PER_RUN = 50;
 const SITEMAP_KNOWN_PAGES_BEFORE_STOP = 2;
 const SITEMAP_ARCHIVE_PAGES_PER_RUN = 3;
 const SITEMAP_END_STATUSES = new Set([404, 410]);
-
-export interface SitemapEntry {
-  loc: string;
-  lastmod: number | null;
-}
-
-export function parseSitemapEntries(xml: string): SitemapEntry[] {
-  const $ = cheerio.load(xml, { xmlMode: true });
-  const entries: SitemapEntry[] = [];
-  $('url').each((_, el) => {
-    const loc = $(el).find('loc').text().trim();
-    if (!loc) return;
-    const rawLastmod = $(el).find('lastmod').text().trim();
-    const parsed = rawLastmod ? Date.parse(rawLastmod) : NaN;
-    entries.push({ loc, lastmod: Number.isNaN(parsed) ? null : parsed });
-  });
-  return entries;
-}
-
-export function parseSitemapUrls(xml: string): string[] {
-  return parseSitemapEntries(xml).map((entry) => entry.loc);
-}
 
 function httpStatusOf(err: unknown): number | undefined {
   return (err as { response?: { status?: number } }).response?.status;
