@@ -61,12 +61,17 @@ beforeEach(() => {
 
   articleCount
     .mockReset()
-    .mockImplementation((args?: { where?: { pubDateSource?: string; contentSource?: unknown } }) => {
-      // Three article counts: total, missing_date, empty_content.
-      if (args?.where?.pubDateSource === 'missing') return Promise.resolve(7);
-      if (args?.where?.contentSource) return Promise.resolve(3);
-      return Promise.resolve(100);
-    });
+    .mockImplementation(
+      (args?: { where?: { pubDateSource?: string; contentSource?: unknown; archivedAt?: unknown } }) => {
+        // Three article counts: total, missing_date, empty_content; plus archived.
+        if (args?.where?.archivedAt && typeof args.where.archivedAt === 'object' && 'not' in args.where.archivedAt) {
+          return Promise.resolve(4);
+        }
+        if (args?.where?.pubDateSource === 'missing') return Promise.resolve(7);
+        if (args?.where?.contentSource) return Promise.resolve(3);
+        return Promise.resolve(100);
+      },
+    );
   articleGroupBy.mockResolvedValue([
     { source: 'The Sierra Leone Telegraph', _count: { source: 70 } },
     { source: 'Politico SL', _count: { source: 30 } },
@@ -76,11 +81,16 @@ beforeEach(() => {
     createdAt: articleIngestedAt,
   });
 
-  videoCount.mockReset().mockImplementation((args?: { where?: { publishedAtSource?: string } }) => {
-    // Two video counts: total, missing_date.
-    if (args?.where?.publishedAtSource === 'missing') return Promise.resolve(2);
-    return Promise.resolve(25);
-  });
+  videoCount
+    .mockReset()
+    .mockImplementation((args?: { where?: { publishedAtSource?: string; archivedAt?: unknown } }) => {
+      // Two active video counts: total, missing_date; plus archived.
+      if (args?.where?.archivedAt && typeof args.where.archivedAt === 'object' && 'not' in args.where.archivedAt) {
+        return Promise.resolve(5);
+      }
+      if (args?.where?.publishedAtSource === 'missing') return Promise.resolve(2);
+      return Promise.resolve(25);
+    });
   videoGroupBy.mockResolvedValue([
     { channelTitle: 'AYV News Sierra Leone', _count: { channelTitle: 15 } },
     { channelTitle: 'SLBC National TV', _count: { channelTitle: 10 } },
@@ -109,18 +119,24 @@ describe('GET /api/stats', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ok');
     expect(res.body.articles.total).toBe(100);
+    expect(res.body.articles.archived).toBe(4);
     expect(res.body.articles.by_source['The Sierra Leone Telegraph']).toBe(70);
     expect(res.body.articles.by_source['Politico SL']).toBe(30);
     expect(res.body.videos.total).toBe(25);
+    expect(res.body.videos.archived).toBe(5);
     expect(res.body.videos.by_channel['AYV News Sierra Leone']).toBe(15);
     expect(res.body.timestamp).toBeDefined();
     // Provenance/quarantine counters for operators.
     expect(res.body.articles.missing_date).toBe(7);
     expect(res.body.articles.empty_content).toBe(3);
     expect(res.body.videos.missing_date).toBe(2);
-    expect(articleCount).toHaveBeenCalledWith({ where: { pubDateSource: 'missing' } });
-    expect(articleCount).toHaveBeenCalledWith({ where: { contentSource: { in: ['empty', 'summary'] } } });
-    expect(videoCount).toHaveBeenCalledWith({ where: { publishedAtSource: 'missing' } });
+    expect(articleCount).toHaveBeenCalledWith({ where: { archivedAt: null } });
+    expect(articleCount).toHaveBeenCalledWith({ where: { archivedAt: { not: null } } });
+    expect(articleCount).toHaveBeenCalledWith({ where: { pubDateSource: 'missing', archivedAt: null } });
+    expect(articleCount).toHaveBeenCalledWith({
+      where: { contentSource: { in: ['empty', 'summary'] }, archivedAt: null },
+    });
+    expect(videoCount).toHaveBeenCalledWith({ where: { publishedAtSource: 'missing', archivedAt: null } });
     // Existing fields are preserved alongside the new sections.
     expect(res.body.articles.latest_ingested_at).toBe(articleIngestedAt.toISOString());
     expect(res.body.videos.latest_ingested_at).toBe(videoIngestedAt.toISOString());

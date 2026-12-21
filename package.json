@@ -31,7 +31,10 @@
     "keys:revoke": "tsx src/scripts/api-keys.ts revoke",
     "sources:check": "tsx src/scripts/sources-check.ts",
     "topics:backfill": "tsx src/scripts/backfill-topics.ts",
-    "enrichment:backfill": "tsx src/scripts/backfill-topics.ts"
+    "enrichment:backfill": "tsx src/scripts/backfill-topics.ts",
+    "content:archive": "tsx src/scripts/content-admin.ts archive",
+    "content:restore": "tsx src/scripts/content-admin.ts restore",
+    "content:list-archived": "tsx src/scripts/content-admin.ts list"
   },
   "engines": {
     "node": ">=22.12.0"

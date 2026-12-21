@@ -22,6 +22,7 @@ interface ExistingVideoRow {
   topics: string[];
   teams: string[];
   isShort: boolean;
+  archivedAt: Date | null;
 }
 
 function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
@@ -75,6 +76,7 @@ export async function syncYouTubeChannel(
           topics: true,
           teams: true,
           isShort: true,
+          archivedAt: true,
         },
       });
       for (const video of existingVideos) existingByVideoId.set(video.videoId, video as ExistingVideoRow);
@@ -84,6 +86,10 @@ export async function syncYouTubeChannel(
       try {
         const existing = existingByVideoId.get(v.videoId);
         if (existing) {
+          if (existing.archivedAt) {
+            skipped++;
+            continue;
+          }
           const description = v.description ?? existing.description;
           const thumbnailUrl = v.thumbnailUrl ?? existing.thumbnailUrl;
           const channelId = v.channelId || existing.channelId;
@@ -147,6 +153,7 @@ export async function syncYouTubeChannel(
           topics: topicsForCategories(v.category),
           teams: tagsForText(v.title, v.description),
           isShort: v.isShort,
+          archivedAt: null,
         });
         ingested++;
       } catch (upsertError) {

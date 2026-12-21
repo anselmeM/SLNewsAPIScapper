@@ -297,9 +297,13 @@ describeIf('real-Postgres API integration', () => {
       'ApiKeyUsage.requests',
       'Article.topics',
       'Article.teams',
+      'Article.archivedAt',
+      'Article.archiveReason',
       'Video.topics',
       'Video.teams',
       'Video.isShort',
+      'Video.archivedAt',
+      'Video.archiveReason',
       'runtime_state.key',
       'runtime_state.value',
       'runtime_state.updated_at',
@@ -315,7 +319,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(7);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(8);
   });
 
   beforeEach(async () => {
@@ -541,6 +545,42 @@ describeIf('real-Postgres API integration', () => {
     // Rows were just created, so the default 2h freshness window is not stale.
     expect(res.body.freshness.articles.stale).toBe(false);
     expect(res.body.freshness.videos.stale).toBe(false);
+  });
+
+  it('soft-archives content from all APIs and restores it', async () => {
+    const { archiveContent, restoreContent } = await import('../../services/content-archive.js');
+    const target = seeded.articles.portA;
+
+    const archived = await archiveContent('article', target, 'integration takedown');
+    expect(archived.changed).toBe(true);
+
+    const v1 = await api().get('/v1/news?page_size=100').set(AUTH);
+    expect(v1.status).toBe(200);
+    expect(dataIds(v1)).not.toContain(target);
+
+    const legacy = await api().get('/api/news?limit=100').set(AUTH);
+    expect(legacy.status).toBe(200);
+    expect((legacy.body as Array<{ id: number }>).map((row) => row.id)).not.toContain(target);
+
+    const detail = await api().get(`/api/news/${target}`).set(AUTH);
+    expect(detail.status).toBe(404);
+
+    const stats = await api().get('/api/stats').set(AUTH);
+    expect(stats.status).toBe(200);
+    expect(stats.body.articles.archived).toBe(1);
+    expect(stats.body.articles.total).toBe(5);
+
+    const videoArchive = await archiveContent('video', seeded.videos.ayv, 'video takedown');
+    expect(videoArchive.changed).toBe(true);
+    const v1Videos = await api().get('/v1/videos?page_size=100').set(AUTH);
+    expect(dataIds(v1Videos)).not.toContain(seeded.videos.ayv);
+    const videoDetail = await api().get(`/api/videos/${seeded.videos.ayv}`).set(AUTH);
+    expect(videoDetail.status).toBe(404);
+
+    await restoreContent('article', target);
+    await restoreContent('video', seeded.videos.ayv);
+    const restored = await api().get('/v1/news?page_size=100').set(AUTH);
+    expect(dataIds(restored)).toContain(target);
   });
 
   it('enforces the cross-process ingestion lease atomically and expires stale leases', async () => {

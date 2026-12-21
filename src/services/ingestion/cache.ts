@@ -1,6 +1,8 @@
 import logger from '../../logger.js';
 import { getRuntimeState, putRuntimeState } from '../runtime-state.js';
 import { responseHeader } from '../../utils/http.js';
+import { SIERRA_LEONE_SOURCES } from '../../config/sources.js';
+import { SIERRA_LEONE_SITEMAP_SOURCES, SITEMAP_MAX_PAGES } from '../../config/sitemap-sources.js';
 
 export const INGESTION_CACHE_KEY = 'ingestion_cache';
 
@@ -91,6 +93,40 @@ export function conditionalHeaders(validator: HttpValidator | undefined): Record
   if (validator.etag) headers['If-None-Match'] = validator.etag;
   if (validator.lastModified) headers['If-Modified-Since'] = validator.lastModified;
   return headers;
+}
+
+/** Validator URLs belonging to the currently configured feeds and sitemaps. */
+export function activeValidatorUrls(): Set<string> {
+  const urls = new Set<string>();
+  for (const source of SIERRA_LEONE_SOURCES) urls.add(source.feedUrl);
+  for (const source of SIERRA_LEONE_SITEMAP_SOURCES) {
+    for (let page = 1; page <= SITEMAP_MAX_PAGES; page += 1) {
+      urls.add(`${source.baseUrl}${page}.xml`);
+    }
+  }
+  return urls;
+}
+
+/** Drops cached validators and sitemap cursors for sources no longer configured. */
+export function pruneIngestionCache(
+  cache: IngestionCacheState,
+  keepValidatorUrls: Set<string> = activeValidatorUrls(),
+): number {
+  let removed = 0;
+  for (const url of Object.keys(cache.validators)) {
+    if (!keepValidatorUrls.has(url)) {
+      delete cache.validators[url];
+      removed += 1;
+    }
+  }
+  const activeSitemaps = new Set(SIERRA_LEONE_SITEMAP_SOURCES.map((source) => source.name));
+  for (const name of Object.keys(cache.sitemaps)) {
+    if (!activeSitemaps.has(name)) {
+      delete cache.sitemaps[name];
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 /** Stores the response validators, or clears them when the server sends none. */

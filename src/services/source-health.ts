@@ -71,6 +71,22 @@ export function sourceHealthSnapshot(now = Date.now()): Array<SourceHealthEntry 
   return [...entries.values()].map((entry) => ({ ...entry, skip: now < entry.nextAttemptAt })).sort(sortEntries);
 }
 
+/** Removes persisted health entries for sources no longer present in config. */
+export function pruneSourceHealth(allowedNews: readonly string[], allowedVideos: readonly string[]): number {
+  const keep = new Set<string>([
+    ...allowedNews.map((source) => entryKey(source, 'news')),
+    ...allowedVideos.map((source) => entryKey(source, 'video')),
+  ]);
+  let removed = 0;
+  for (const key of entries.keys()) {
+    if (!keep.has(key)) {
+      entries.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 function finiteNumberOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

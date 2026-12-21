@@ -21,7 +21,7 @@ async function backfillArticles(): Promise<BackfillResult> {
   let cursor = 0;
   while (true) {
     const rows = await prisma.article.findMany({
-      where: { id: { gt: cursor } },
+      where: { id: { gt: cursor }, archivedAt: null },
       orderBy: { id: 'asc' },
       take: BATCH_SIZE,
       select: { id: true, title: true, description: true, category: true, topics: true, teams: true },
@@ -50,7 +50,7 @@ async function backfillVideos(): Promise<BackfillResult> {
   let cursor = 0;
   while (true) {
     const rows = await prisma.video.findMany({
-      where: { id: { gt: cursor } },
+      where: { id: { gt: cursor }, archivedAt: null },
       orderBy: { id: 'asc' },
       take: BATCH_SIZE,
       select: { id: true, title: true, description: true, category: true, topics: true, teams: true },

@@ -217,7 +217,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       video = await prisma.video.findUnique({ where: { videoId: id } });
     }
 
-    if (!video) {
+    if (!video || video.archivedAt) {
       return res.status(404).json({ error: 'Video not found' });
     }
 

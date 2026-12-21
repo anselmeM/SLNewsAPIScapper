@@ -50,7 +50,7 @@ function freshness(latestIngestedAt: Date | null | undefined): Freshness {
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Statistics across articles/videos, runtime metrics, freshness, image backfill and the last ingestion run summary
+ *         description: Active content statistics across articles/videos, archived counters, runtime metrics, freshness, image backfill and the last ingestion run summary
  *       401:
  *         description: Unauthorized
  */
@@ -58,46 +58,56 @@ router.get('/', async (_req: Request, res: Response) => {
   try {
     const [
       totalArticles,
+      archivedArticles,
       articlesBySource,
       latestArticle,
       latestArticleIngested,
       missingDateArticles,
       emptyContentArticles,
       totalVideos,
+      archivedVideos,
       videosByChannel,
       latestVideo,
       latestVideoIngested,
       missingDateVideos,
     ] = await Promise.all([
-      prisma.article.count(),
+      prisma.article.count({ where: { archivedAt: null } }),
+      prisma.article.count({ where: { archivedAt: { not: null } } }),
       prisma.article.groupBy({
         by: ['source'],
+        where: { archivedAt: null },
         _count: { source: true },
       }),
       prisma.article.findFirst({
+        where: { archivedAt: null },
         orderBy: { pubDate: 'desc' },
         select: { pubDate: true },
       }),
       prisma.article.findFirst({
+        where: { archivedAt: null },
         orderBy: { createdAt: 'desc' },
         select: { createdAt: true },
       }),
-      prisma.article.count({ where: { pubDateSource: 'missing' } }),
-      prisma.article.count({ where: { contentSource: { in: ['empty', 'summary'] } } }),
-      prisma.video.count(),
+      prisma.article.count({ where: { pubDateSource: 'missing', archivedAt: null } }),
+      prisma.article.count({ where: { contentSource: { in: ['empty', 'summary'] }, archivedAt: null } }),
+      prisma.video.count({ where: { archivedAt: null } }),
+      prisma.video.count({ where: { archivedAt: { not: null } } }),
       prisma.video.groupBy({
         by: ['channelTitle'],
+        where: { archivedAt: null },
         _count: { channelTitle: true },
       }),
       prisma.video.findFirst({
+        where: { archivedAt: null },
         orderBy: { publishedAt: 'desc' },
         select: { publishedAt: true },
       }),
       prisma.video.findFirst({
+        where: { archivedAt: null },
         orderBy: { createdAt: 'desc' },
         select: { createdAt: true },
       }),
-      prisma.video.count({ where: { publishedAtSource: 'missing' } }),
+      prisma.video.count({ where: { publishedAtSource: 'missing', archivedAt: null } }),
     ]);
 
     const articleSourceCounts: Record<string, number> = {};
@@ -119,6 +129,7 @@ router.get('/', async (_req: Request, res: Response) => {
       image_backfill: (await getRuntimeState('image_backfill')) ?? imageBackfillSnapshot(),
       articles: {
         total: totalArticles,
+        archived: archivedArticles,
         by_source: articleSourceCounts,
         latest_pub_date: latestArticle?.pubDate ?? null,
         latest_ingested_at: latestArticleIngested?.createdAt ?? null,
@@ -127,6 +138,7 @@ router.get('/', async (_req: Request, res: Response) => {
       },
       videos: {
         total: totalVideos,
+        archived: archivedVideos,
         by_channel: videoChannelCounts,
         latest_published_at: latestVideo?.publishedAt ?? null,
         latest_ingested_at: latestVideoIngested?.createdAt ?? null,

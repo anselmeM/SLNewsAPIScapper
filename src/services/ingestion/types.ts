@@ -29,6 +29,7 @@ export interface ExistingArticleMeta {
   topics?: string[];
   teams?: string[];
   createdAt?: Date;
+  archivedAt?: Date | null;
   source: string;
   paragraphs: string[];
   contentSource: string | null;

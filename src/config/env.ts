@@ -45,6 +45,7 @@ const NUMERIC_ENV_RULES: readonly NumericEnvRule[] = [
   { name: 'VIDEO_SYNC_COOLDOWN_MS', min: 0 },
   { name: 'INGESTION_DEADLINE_MS', min: 1 },
   { name: 'FRESHNESS_MAX_AGE_MS', min: 1 },
+  { name: 'API_KEY_USAGE_RETENTION_DAYS', min: 0 },
   { name: 'SCRAPER_REQUEST_DELAY_MS', min: 0 },
   { name: 'SCRAPER_CONCURRENCY', min: 1 },
 ];
