@@ -126,6 +126,7 @@ External observability platforms (Sentry/OTel/Prometheus) are not wired up; the 
 - `/api/stats` `runtime` (`uptime_seconds`, `process_started_at`, `memory_rss_mb`, `node_version`, `requests_total`, `requests_by_status`) describes the current process only: the counters are in-memory and reset on every deploy/restart, so treat them as process-local signals rather than durable metrics.
 - `/api/stats` `ingestion` holds the last persisted ingestion run (`status`: `ok`/`partial`/`failed`, duration, `deadline_reached`, and per-phase counts for feeds, content repairs, image backfill, sitemap and videos). A run with no successful configured news feed or video channel exits `npm run scrape` with code `1`; partial failures and deadline truncation exit `0` but stay visible in `ingestion`.
 - `/api/stats/sources` returns the worker-persisted per-source health and backoff snapshot (`kind: 'news' | 'video'` keeps feeds and channels with the same name apart). Persisting it in `runtime_state` is what makes backoff survive the hourly worker's fresh process and lets the web service serve the same view.
+- The scrape worker takes a Postgres-backed lease (`runtime_state` key `ingestion_lease`) for the deadline window plus 10 minutes before doing any work. An overlapping cron or manual `npm run scrape` returns status `skipped` without touching data or overwriting `ingestion_last_run`; a crashed run's lease expires so a later tick can proceed, and a release only deletes a lease still owned by that run.
 
 ### Pagination
 

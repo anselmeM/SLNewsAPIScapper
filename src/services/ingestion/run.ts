@@ -5,6 +5,7 @@ import { runSierraLeoneVideoIngestion } from '../video-scraper.js';
 import { loadSourceHealth, saveSourceHealth } from '../source-health-store.js';
 import { backfillImages, repairMissingContent } from './backfill.js';
 import { ingestFeeds } from './feed.js';
+import { INGESTION_LEASE_GRACE_MS, acquireIngestionLease, releaseIngestionLease } from './run-lease.js';
 import { scrapeTelegraphFromSitemap } from './sitemap.js';
 import { saveIngestionRunSummary } from './run-summary.js';
 import type {
@@ -112,141 +113,154 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
     return skipped;
   }
 
-  const context: IngestionRunContext = {
-    deadlineAt,
-    startedAt: Date.now(),
-    imageFetches: 0,
-    contentRepairs: { deadlineAt, startedAt: Date.now(), repairs: 0 },
-  };
-
-  // One index for the whole run. Items accepted from a source are added after
-  // that source is processed, so near-identical headlines in the SAME feed are
-  // preserved while the next publisher still loses to the first.
-  const recentStories = await prisma.article.findMany({
-    where: { createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
-    select: { link: true, title: true },
-  });
-  const dedupeIndex = new DedupeIndex(recentStories);
-
-  await loadSourceHealth();
-  let fatalError: unknown;
-
-  try {
-    // Feed pass.
-    let phaseStartedAt = Date.now();
-    const feedResult = await ingestFeeds(context, dedupeIndex);
-    phases.feeds = {
-      status: feedResult.deadline_reached
-        ? 'deadline'
-        : feedResult.failed > 0
-          ? 'partial'
-          : feedResult.attempted === 0 && feedResult.skipped > 0
-            ? 'skipped'
-            : 'ok',
-      duration_ms: Date.now() - phaseStartedAt,
-      attempted: feedResult.attempted,
-      succeeded: feedResult.succeeded,
-      failed: feedResult.failed,
-      skipped: feedResult.skipped,
-      created: feedResult.created,
-      updated: feedResult.updated,
-      failed_items: feedResult.failed_items,
-    };
-
-    logger.info('Article Ingestion Cycle Complete');
-
-    // Bounded sweep for rows stored without a body that this run's feeds did not see.
-    phaseStartedAt = Date.now();
-    const repairResult = await repairMissingContent(context.contentRepairs);
-    phases.repairs = {
-      status: repairResult.deadline_reached
-        ? 'deadline'
-        : repairResult.attempted === 0
-          ? 'skipped'
-          : repairResult.repaired < repairResult.attempted
-            ? 'partial'
-            : 'ok',
-      duration_ms: Date.now() - phaseStartedAt,
-      attempted: repairResult.attempted,
-      repaired: repairResult.repaired,
-    };
-
-    // Image sweep.
-    phaseStartedAt = Date.now();
-    if (options.skipImageBackfill) {
-      phases.images = { status: 'skipped', duration_ms: 0, filled: 0, revalidated: 0, missing_remaining: 0 };
-    } else {
-      const imageResult = await backfillImages(deadlineAt);
-      phases.images = imageResult
-        ? {
-            status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
-            duration_ms: Date.now() - phaseStartedAt,
-            filled: imageResult.filled,
-            revalidated: imageResult.revalidated,
-            missing_remaining: imageResult.missing_remaining,
-          }
-        : {
-            status: 'deadline',
-            duration_ms: Date.now() - phaseStartedAt,
-            filled: 0,
-            revalidated: 0,
-            missing_remaining: 0,
-          };
-    }
-
-    // Sitemap fallback: catch articles the RSS feed may have missed.
-    phaseStartedAt = Date.now();
-    if (Date.now() >= deadlineAt) {
-      phases.sitemap = { status: 'deadline', duration_ms: 0, ingested: 0 };
-    } else {
-      const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt);
-      phases.sitemap = {
-        status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
-        duration_ms: Date.now() - phaseStartedAt,
-        ingested: sitemapIngested,
-      };
-    }
-
-    // Video feeds: ingest latest video broadcasts & shorts.
-    phaseStartedAt = Date.now();
-    const videoResult = await runSierraLeoneVideoIngestion(deadlineAt);
-    phases.videos = {
-      status: videoResult.channelsSkipped > 0 ? 'deadline' : videoResult.channelsFailed > 0 ? 'partial' : 'ok',
-      duration_ms: Date.now() - phaseStartedAt,
-      channels_attempted: videoResult.channelsAttempted,
-      channels_succeeded: videoResult.channelsSucceeded,
-      channels_failed: videoResult.channelsFailed,
-      channels_skipped: videoResult.channelsSkipped,
-      ingested: videoResult.totalIngested,
-      skipped: videoResult.totalSkipped,
-      errors: videoResult.totalErrors,
-    };
-
-    logger.info('Full Ingestion Cycle Complete');
-  } catch (error) {
-    fatalError = error;
-    logger.error({ error }, 'Ingestion cycle failed unexpectedly');
-  } finally {
-    // Persist even when a later phase throws so this run's backoff is not lost.
-    await saveSourceHealth();
+  // Guard against overlapping cron/manual runs across processes. The lease
+  // outlives the run deadline so a crashed run recovers on a later hourly tick.
+  const leaseTtlMs = Math.max(deadlineAt - Date.now(), 0) + INGESTION_LEASE_GRACE_MS;
+  const lease = await acquireIngestionLease(leaseTtlMs);
+  if (!lease) {
+    logger.warn('Ingestion already in progress in another process; skipping this run');
+    return buildSummary(startedAtMs, startedAt, phases, false, 'skipped');
   }
 
-  const deadlineReached =
-    Date.now() >= deadlineAt ||
-    phases.feeds.status === 'deadline' ||
-    phases.repairs.status === 'deadline' ||
-    phases.images.status === 'deadline' ||
-    phases.sitemap.status === 'deadline' ||
-    phases.videos.status === 'deadline';
-  const status = deriveStatus(fatalError, phases, deadlineReached);
-  const summary = buildSummary(startedAtMs, startedAt, phases, deadlineReached, status);
+  try {
+    const context: IngestionRunContext = {
+      deadlineAt,
+      startedAt: Date.now(),
+      imageFetches: 0,
+      contentRepairs: { deadlineAt, startedAt: Date.now(), repairs: 0 },
+    };
 
-  await saveIngestionRunSummary(summary);
-  logger.info(
-    { status: summary.status, duration_ms: summary.duration_ms, deadline_reached: summary.deadline_reached },
-    'Ingestion cycle summary recorded',
-  );
+    // One index for the whole run. Items accepted from a source are added after
+    // that source is processed, so near-identical headlines in the SAME feed are
+    // preserved while the next publisher still loses to the first.
+    const recentStories = await prisma.article.findMany({
+      where: { createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+      select: { link: true, title: true },
+    });
+    const dedupeIndex = new DedupeIndex(recentStories);
 
-  if (fatalError !== undefined) throw fatalError;
-  return summary;
+    await loadSourceHealth();
+    let fatalError: unknown;
+
+    try {
+      // Feed pass.
+      let phaseStartedAt = Date.now();
+      const feedResult = await ingestFeeds(context, dedupeIndex);
+      phases.feeds = {
+        status: feedResult.deadline_reached
+          ? 'deadline'
+          : feedResult.failed > 0
+            ? 'partial'
+            : feedResult.attempted === 0 && feedResult.skipped > 0
+              ? 'skipped'
+              : 'ok',
+        duration_ms: Date.now() - phaseStartedAt,
+        attempted: feedResult.attempted,
+        succeeded: feedResult.succeeded,
+        failed: feedResult.failed,
+        skipped: feedResult.skipped,
+        created: feedResult.created,
+        updated: feedResult.updated,
+        failed_items: feedResult.failed_items,
+      };
+
+      logger.info('Article Ingestion Cycle Complete');
+
+      // Bounded sweep for rows stored without a body that this run's feeds did not see.
+      phaseStartedAt = Date.now();
+      const repairResult = await repairMissingContent(context.contentRepairs);
+      phases.repairs = {
+        status: repairResult.deadline_reached
+          ? 'deadline'
+          : repairResult.attempted === 0
+            ? 'skipped'
+            : repairResult.repaired < repairResult.attempted
+              ? 'partial'
+              : 'ok',
+        duration_ms: Date.now() - phaseStartedAt,
+        attempted: repairResult.attempted,
+        repaired: repairResult.repaired,
+      };
+
+      // Image sweep.
+      phaseStartedAt = Date.now();
+      if (options.skipImageBackfill) {
+        phases.images = { status: 'skipped', duration_ms: 0, filled: 0, revalidated: 0, missing_remaining: 0 };
+      } else {
+        const imageResult = await backfillImages(deadlineAt);
+        phases.images = imageResult
+          ? {
+              status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
+              duration_ms: Date.now() - phaseStartedAt,
+              filled: imageResult.filled,
+              revalidated: imageResult.revalidated,
+              missing_remaining: imageResult.missing_remaining,
+            }
+          : {
+              status: 'deadline',
+              duration_ms: Date.now() - phaseStartedAt,
+              filled: 0,
+              revalidated: 0,
+              missing_remaining: 0,
+            };
+      }
+
+      // Sitemap fallback: catch articles the RSS feed may have missed.
+      phaseStartedAt = Date.now();
+      if (Date.now() >= deadlineAt) {
+        phases.sitemap = { status: 'deadline', duration_ms: 0, ingested: 0 };
+      } else {
+        const sitemapIngested = await scrapeTelegraphFromSitemap(deadlineAt);
+        phases.sitemap = {
+          status: Date.now() >= deadlineAt ? 'deadline' : 'ok',
+          duration_ms: Date.now() - phaseStartedAt,
+          ingested: sitemapIngested,
+        };
+      }
+
+      // Video feeds: ingest latest video broadcasts & shorts.
+      phaseStartedAt = Date.now();
+      const videoResult = await runSierraLeoneVideoIngestion(deadlineAt);
+      phases.videos = {
+        status: videoResult.channelsSkipped > 0 ? 'deadline' : videoResult.channelsFailed > 0 ? 'partial' : 'ok',
+        duration_ms: Date.now() - phaseStartedAt,
+        channels_attempted: videoResult.channelsAttempted,
+        channels_succeeded: videoResult.channelsSucceeded,
+        channels_failed: videoResult.channelsFailed,
+        channels_skipped: videoResult.channelsSkipped,
+        ingested: videoResult.totalIngested,
+        skipped: videoResult.totalSkipped,
+        errors: videoResult.totalErrors,
+      };
+
+      logger.info('Full Ingestion Cycle Complete');
+    } catch (error) {
+      fatalError = error;
+      logger.error({ error }, 'Ingestion cycle failed unexpectedly');
+    } finally {
+      // Persist even when a later phase throws so this run's backoff is not lost.
+      await saveSourceHealth();
+    }
+
+    const deadlineReached =
+      Date.now() >= deadlineAt ||
+      phases.feeds.status === 'deadline' ||
+      phases.repairs.status === 'deadline' ||
+      phases.images.status === 'deadline' ||
+      phases.sitemap.status === 'deadline' ||
+      phases.videos.status === 'deadline';
+    const status = deriveStatus(fatalError, phases, deadlineReached);
+    const summary = buildSummary(startedAtMs, startedAt, phases, deadlineReached, status);
+
+    await saveIngestionRunSummary(summary);
+    logger.info(
+      { status: summary.status, duration_ms: summary.duration_ms, deadline_reached: summary.deadline_reached },
+      'Ingestion cycle summary recorded',
+    );
+
+    if (fatalError !== undefined) throw fatalError;
+    return summary;
+  } finally {
+    await releaseIngestionLease(lease);
+  }
 }

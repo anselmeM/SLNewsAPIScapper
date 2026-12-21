@@ -127,7 +127,7 @@ export interface IngestionPhasesSummary {
   videos: VideoPhaseSummary;
 }
 
-export type IngestionRunStatus = 'ok' | 'partial' | 'failed';
+export type IngestionRunStatus = 'ok' | 'partial' | 'failed' | 'skipped';
 
 export interface IngestionRunSummary {
   status: IngestionRunStatus;

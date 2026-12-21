@@ -215,6 +215,11 @@ beforeEach(async () => {
   const { prisma } = await import('../db.js');
   (prisma.runtimeState.findUnique as Mock).mockReset().mockResolvedValue(null);
   (prisma.runtimeState.upsert as Mock).mockReset().mockResolvedValue({});
+  (prisma.$queryRawUnsafe as unknown as Mock)
+    .mockReset()
+    .mockImplementation(async (sql: string) =>
+      typeof sql === 'string' && sql.includes('INSERT INTO "runtime_state"') ? [{ key: 'ingestion_lease' }] : [],
+    );
 });
 
 describe('runSierraLeoneIngestion', () => {
@@ -814,6 +819,55 @@ describe('runSierraLeoneIngestion', () => {
         }),
       }),
     );
+  });
+
+  it('skips the run when another process holds the ingestion lease', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    const queryRawUnsafe = prisma.$queryRawUnsafe as unknown as Mock;
+    queryRawUnsafe.mockResolvedValueOnce([]);
+    const { findMany } = await articleMocks();
+    findMany.mockClear();
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary).toMatchObject({
+      status: 'skipped',
+      deadline_reached: false,
+      phases: { feeds: { status: 'skipped', attempted: 0 }, videos: { status: 'skipped' } },
+    });
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
+    // A skipped run must not overwrite the last real run summary or source health.
+    expect(prisma.runtimeState.upsert).not.toHaveBeenCalled();
+    // Only the failed acquire attempt ran; no release for a lease we do not own.
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(String(queryRawUnsafe.mock.calls[0][0])).toContain('ON CONFLICT');
+  });
+
+  it('acquires and releases the ingestion lease around a run', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    const queryRawUnsafe = prisma.$queryRawUnsafe as unknown as Mock;
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('ok');
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(2);
+    expect(String(queryRawUnsafe.mock.calls[0][0])).toContain('INSERT INTO "runtime_state"');
+    expect(queryRawUnsafe.mock.calls[0][1]).toBe('ingestion_lease');
+    const lease = JSON.parse(String(queryRawUnsafe.mock.calls[0][2])) as {
+      owner: string;
+      acquired_at: string;
+      expires_at: number;
+    };
+    expect(lease.owner).toMatch(/^[0-9a-f-]{36}$/);
+    expect(lease.expires_at).toBeGreaterThan(Date.now() + 45 * 60 * 1000);
+    expect(String(queryRawUnsafe.mock.calls[1][0])).toContain('DELETE FROM "runtime_state"');
+    expect(queryRawUnsafe.mock.calls[1][1]).toBe('ingestion_lease');
+    expect(queryRawUnsafe.mock.calls[1][2]).toBe(lease.owner);
   });
 
   it('returns a phase-by-phase summary and persists it with the run', async () => {
