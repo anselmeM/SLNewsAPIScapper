@@ -122,6 +122,12 @@ const router = Router();
  *         description: Invalid parameters
  *       401:
  *         description: Unauthorized
+ *       403:
+ *         description: Key without access to this endpoint
+ *       429:
+ *         description: Rate limit exceeded (Retry-After header included)
+ *       500:
+ *         description: Server error
  */
 router.get('/', async (req: Request, res: Response) => {
   try {

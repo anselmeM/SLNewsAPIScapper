@@ -4,7 +4,7 @@ Aggregates articles from Sierra Leone's top news outlets — **The Sierra Leone 
 
 Two API surfaces are exposed:
 
-- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date.
+- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date. Anonymous app readers use the public read-only aliases `/v1/public/news` and `/v1/public/videos` (same metadata-only payloads, still under the global rate limiter).
 - **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
 
 ## Stack
@@ -34,13 +34,13 @@ The API listens on `PORT` (default `3000`). For a throwaway local database you c
 
 ## API
 
-Every `/api/*` and `/v1/*` data route requires an API credential in the `Authorization` header:
+Except for the public read-only feeds (`/v1/public/news`, `/v1/public/videos`), every `/api/*` and `/v1/*` data route requires an API credential in the `Authorization` header:
 
 ```http
 Authorization: Bearer <API_KEY | Better Auth session JWT | slk_... customer key>
 ```
 
-Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
+Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` routes and **`internal:read`** for the legacy full-text `/api/*` routes. A missing or invalid credential gets `401`; a valid credential that lacks the scope for the route gets `403`. If neither `API_KEY` nor `BETTER_AUTH_URL` is configured, data routes return `500` (fail closed). See [API keys and scopes](#api-keys-and-scopes).
 
 | Method | Endpoint             | Auth                     | Description                                                                                                                    |
 | ------ | -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -57,10 +57,12 @@ Credentials carry scopes: **`v1:read`** for the sellable `/v1/*` routes and **`i
 | GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `from`, `to`, `q`)      |
 | GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `from`, `to`, `q`) |
 | GET    | `/v1/stats`          | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                           |
+| GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)               |
+| GET    | `/v1/public/videos`  | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                          |
 | GET    | `/docs`              | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                         |
 | GET    | `/v1/docs`           | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                |
 
-Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`) need no credentials. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
+Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/public/news`, `/v1/public/videos`) need no credentials. The public feeds are summary-only aliases of the `/v1` feeds and stay under the global rate limiter. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
 
 ### API keys and scopes
 
@@ -130,7 +132,7 @@ External observability platforms (Sentry/OTel/Prometheus) are not wired up; the 
 
 ### Pagination
 
-`/v1/news` and `/v1/videos` support two mutually exclusive pagination modes:
+`/v1/news` and `/v1/videos` (and their public read-only aliases `/v1/public/news` and `/v1/public/videos`) support two mutually exclusive pagination modes:
 
 - **Page-based (default).** `?page=2&page_size=50`. `meta` contains `page`, `page_size`, an exact `total`, `has_more`, and a `next_cursor` (a keyset position for the last row when `has_more` is true, otherwise `null`).
 - **Cursor-based (keyset).** `?page_size=50&cursor=<opaque>`. Passing `page` and `cursor` together returns `400`. Cursor mode skips the `COUNT(*)`: `meta.page` and `meta.total` are `null`, `meta.page_size` is echoed, `meta.has_more` reports whether more rows exist, and `meta.next_cursor` is the cursor for the next page (`null` on the last page).
@@ -164,7 +166,7 @@ The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned S
 ### Rate limiting
 
 - **100 requests / 15 minutes** per caller by default.
-- Keyed by the caller's **bearer token** (SHA-256 hashed — raw credentials are never stored or logged), falling back to the **client IP**.
+- Keyed by the **client IP** (IPv6 normalised to the `/64` subnet). The limiter runs before authentication and ignores `Authorization`, so invented bearer values cannot mint fresh budgets; per-credential quotas are not applied.
 - Configurable with `RATE_LIMIT_MAX` and `RATE_LIMIT_WINDOW_MS`.
 - `TRUST_PROXY_HOPS` (default `1`) tells Express how many reverse-proxy hops to trust for `X-Forwarded-For`; Render terminates TLS in front of the app, so `1` is correct there.
 - Exceeding the limit returns `429` with `Retry-After` and `RateLimit-*` headers.
@@ -173,7 +175,7 @@ The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned S
 
 ### Caching and CORS
 
-Authenticated data responses use `Cache-Control: private` so intermediary caches cannot serve one caller's data to another. CORS exposes `X-Total-Count` plus the `RateLimit-*` and `Retry-After` headers so browser clients can read pagination and throttle state.
+Data responses (authenticated routes and the public read-only feeds) use `Cache-Control: private` so intermediary caches cannot serve one caller's data to another. CORS exposes `X-Total-Count` plus the `RateLimit-*` and `Retry-After` headers so browser clients can read pagination and throttle state.
 
 ### Search indexes
 
