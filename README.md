@@ -117,7 +117,7 @@ Every response carries an `X-Request-Id` header. A syntactically valid inbound i
 
 ### Monitoring and alerting
 
-External alerting is not wired up in this repo (no Sentry/OTel/Prometheus), so hook the built-in signals into Render notifications or your own tooling:
+External observability platforms (Sentry/OTel/Prometheus) are not wired up; the scrape worker can POST failed or deadline-truncated runs to an optional `ALERT_WEBHOOK_URL` (Slack- or Discord-compatible JSON), or hook the built-in signals into Render notifications or your own tooling:
 
 - Poll `/api/ready` and page on `503` (database unreachable).
 - Poll `/api/stats` (bearer key required) and alert on `freshness.articles.stale` / `freshness.videos.stale`. `freshness.*.lag_seconds` is the current ingestion delay; a feed with no ingested data reports `lag_seconds: null` and `stale: true` (no data is not healthy). The threshold is `FRESHNESS_MAX_AGE_MS` (default 2 hours).
@@ -294,6 +294,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 | `FRESHNESS_MAX_AGE_MS`   | No                                               | `7200000` (2 h)                                         | Ingestion lag above which `/api/stats` marks a feed `stale`                                                                            |
 | `INGESTION_DEADLINE_MS`  | No                                               | `2700000` (45 min)                                      | Wall-clock budget per ingestion cycle; stops starting new work when reached                                                            |
 | `SCRAPER_USER_AGENT`     | No                                               | browser-like Chrome UA                                  | User-Agent override for all scraper HTTP requests                                                                                      |
+| `ALERT_WEBHOOK_URL`      | No                                               | unset (disabled)                                        | Optional Slack/Discord-compatible webhook for failed or deadline-truncated scrape runs                                                 |
 
 ## Deploy to Render
 
@@ -307,7 +308,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 Setup:
 
 1. Click the button above, or on Render choose **New → Blueprint** and connect this repo.
-2. Provide `DATABASE_URL` and `API_KEY` when prompted. The Blueprint sets the public `CORS_ORIGIN` (`https://salonedaily.sl,https://sl-news.vercel.app`) and `BETTER_AUTH_URL` (`https://sl-news.vercel.app` until the custom domain is live); keep them in sync with the Vercel origin when D2 resolves. Optional values: `BETTER_AUTH_JWKS_URL` (JWKS override), `STATIC_KEY_SCOPES`, `BETTER_AUTH_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`. **Production needs at least one of `API_KEY` or `BETTER_AUTH_URL`**: the server fails fast at boot without either, and serves 401 instead of 500 when a credential is missing or invalid. The scrape worker still runs without API credentials.
+2. Provide `DATABASE_URL` and `API_KEY` when prompted. The Blueprint sets the public `CORS_ORIGIN` (`https://salonedaily.sl,https://sl-news.vercel.app`) and `BETTER_AUTH_URL` (`https://sl-news.vercel.app` until the custom domain is live); keep them in sync with the Vercel origin when D2 resolves. Optional values: `BETTER_AUTH_JWKS_URL` (JWKS override), `STATIC_KEY_SCOPES`, `BETTER_AUTH_SCOPES`, `API_KEY_CACHE_TTL_MS`, `FRESHNESS_MAX_AGE_MS`, `INGESTION_DEADLINE_MS`, `VIDEO_SYNC_COOLDOWN_MS`, `DOCS_RATE_LIMIT_MAX`, `SCRAPER_USER_AGENT`, `ALERT_WEBHOOK_URL`. **Production needs at least one of `API_KEY` or `BETTER_AUTH_URL`**: the server fails fast at boot without either, and serves 401 instead of 500 when a credential is missing or invalid. The scrape worker still runs without API credentials.
 3. **The cron service needs a paid plan.** Render does not offer free cron jobs; the blueprint uses `plan: starter` (smallest paid plan). The web service can stay on the free plan, which spins down after inactivity.
 4. Deploy. The web build applies committed migrations with `prisma migrate deploy` before compiling.
 

@@ -115,6 +115,18 @@ export function validateRuntimeEnv(
     );
   }
 
+  const alertWebhook = env.ALERT_WEBHOOK_URL ?? '';
+  if (!isBlank(alertWebhook)) {
+    try {
+      const protocol = new URL(alertWebhook).protocol;
+      if (protocol !== 'http:' && protocol !== 'https:') {
+        warnings.push(`ALERT_WEBHOOK_URL must use http or https (got "${protocol}"); alerts are disabled.`);
+      }
+    } catch {
+      warnings.push('ALERT_WEBHOOK_URL must be a valid http(s) URL; alerts will fail to deliver.');
+    }
+  }
+
   return { errors, warnings };
 }
 
