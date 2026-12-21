@@ -5,6 +5,7 @@ import { parsePublishedDate } from '../../utils/dates.js';
 import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
 import logger from '../../logger.js';
+import { extractArticleParagraphs } from './content.js';
 import {
   conditionalHeaders,
   createIngestionCacheState,
@@ -120,7 +121,8 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
       { timeout: 10000, headers: { 'User-Agent': USER_AGENT } },
       { deadlineMs: deadlineAt },
     );
-    const page$ = cheerio.load(readBody(pageResponse.data));
+    const html = readBody(pageResponse.data);
+    const page$ = cheerio.load(html);
     const title = page$('meta[property="og:title"]').attr('content') || page$('title').text().trim() || 'Untitled';
     const description =
       page$('meta[property="og:description"]').attr('content') ||
@@ -134,11 +136,7 @@ async function ingestSitemapUrl(url: string, source: SitemapSourceConfig, deadli
       page$('time.entry-date').attr('datetime') ||
       '';
     const published = parsePublishedDate(pubDateRaw);
-    const paragraphs: string[] = [];
-    page$(source.contentSelector).each((_, el) => {
-      const text = page$(el).text().trim();
-      if (text && text.length > 40) paragraphs.push(text);
-    });
+    const paragraphs = extractArticleParagraphs(html, source.contentSelector).filter((text) => text.length > 40);
     // No body found means an empty row, never a fabricated summary paragraph.
     const contentSource = paragraphs.length > 0 ? 'page' : 'empty';
     const contentAttempts = contentSource === 'empty' ? 1 : 0;

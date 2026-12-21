@@ -134,6 +134,9 @@ async function updateExistingArticle(
     contentRepairs.repairs++;
     const page = await fetchArticlePage(link, contentSelectorForSource(existing.source));
     Object.assign(updateData, contentRepairUpdate(page, existing, updateData.imageUrl !== undefined));
+    if (!existing.description && updateData.description === undefined && page.description) {
+      updateData.description = page.description;
+    }
   }
 
   if (Object.keys(updateData).length > 0) {
@@ -162,7 +165,7 @@ async function createArticle(
   const contentAttempts = contentSource === 'empty' ? 1 : 0;
   // Prefer the feed image (free); fall back to the page og:image.
   const imageUrl = await finalizeImageUrl(resolveFeedImage(link, feedHtml) ?? page.imageUrl);
-  const description = extractDescription(item);
+  const description = extractDescription(item) ?? page.description;
   const published = parsePublishedDate(item.pubDate);
 
   // Upsert instead of create: if an overlapping scrape run ingested this link
