@@ -133,22 +133,40 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       contentRepairs: { deadlineAt, startedAt: Date.now(), repairs: 0 },
     };
 
-    // One index for the whole run. Items accepted from a source are added after
-    // that source is processed, so near-identical headlines in the SAME feed are
-    // preserved while the next publisher still loses to the first.
-    const recentStories = await prisma.article.findMany({
-      where: { createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
-      select: { link: true, title: true },
-    });
-    const dedupeIndex = new DedupeIndex(recentStories);
-
     await loadSourceHealth();
     const cache = await loadIngestionCache();
     let fatalError: unknown;
 
     try {
-      // Feed pass.
+      // Video feeds first: syncing channels is cheap and must not be starved
+      // by article feeds, repairs, image sweeps or archive backfill consuming
+      // the run deadline.
       let phaseStartedAt = Date.now();
+      const videoResult = await runSierraLeoneVideoIngestion(deadlineAt);
+      phases.videos = {
+        status: videoResult.channelsSkipped > 0 ? 'deadline' : videoResult.channelsFailed > 0 ? 'partial' : 'ok',
+        duration_ms: Date.now() - phaseStartedAt,
+        channels_attempted: videoResult.channelsAttempted,
+        channels_succeeded: videoResult.channelsSucceeded,
+        channels_failed: videoResult.channelsFailed,
+        channels_skipped: videoResult.channelsSkipped,
+        ingested: videoResult.totalIngested,
+        updated: videoResult.totalUpdated,
+        skipped: videoResult.totalSkipped,
+        errors: videoResult.totalErrors,
+      };
+
+      // One index for the whole run. Items accepted from a source are added after
+      // that source is processed, so near-identical headlines in the SAME feed are
+      // preserved while the next publisher still loses to the first.
+      const recentStories = await prisma.article.findMany({
+        where: { createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+        select: { link: true, title: true },
+      });
+      const dedupeIndex = new DedupeIndex(recentStories);
+
+      // Feed pass.
+      phaseStartedAt = Date.now();
       const feedResult = await ingestFeeds(context, dedupeIndex, cache);
       phases.feeds = {
         status: feedResult.deadline_reached
@@ -222,22 +240,6 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
           ingested: sitemapIngested,
         };
       }
-
-      // Video feeds: ingest latest video broadcasts & shorts.
-      phaseStartedAt = Date.now();
-      const videoResult = await runSierraLeoneVideoIngestion(deadlineAt);
-      phases.videos = {
-        status: videoResult.channelsSkipped > 0 ? 'deadline' : videoResult.channelsFailed > 0 ? 'partial' : 'ok',
-        duration_ms: Date.now() - phaseStartedAt,
-        channels_attempted: videoResult.channelsAttempted,
-        channels_succeeded: videoResult.channelsSucceeded,
-        channels_failed: videoResult.channelsFailed,
-        channels_skipped: videoResult.channelsSkipped,
-        ingested: videoResult.totalIngested,
-        updated: videoResult.totalUpdated,
-        skipped: videoResult.totalSkipped,
-        errors: videoResult.totalErrors,
-      };
 
       logger.info('Full Ingestion Cycle Complete');
     } catch (error) {

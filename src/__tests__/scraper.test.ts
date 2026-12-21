@@ -941,6 +941,21 @@ describe('runSierraLeoneIngestion', () => {
     expect(String(queryRawUnsafe.mock.calls[0][0])).toContain('ON CONFLICT');
   });
 
+  it('runs video ingestion before article feeds so archive work cannot starve it', async () => {
+    mockHttp(baseRoutes({}));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const calls = httpCalls();
+    const firstFeedIndex = calls.findIndex((url) => FEED_URLS.includes(url));
+    const videoCalls = calls.filter((url) => url.startsWith(YOUTUBE_FEED_PREFIX));
+    expect(videoCalls).toHaveLength(8);
+    expect(firstFeedIndex).toBeGreaterThan(0);
+    expect(calls.slice(0, videoCalls.length).every((url) => url.startsWith(YOUTUBE_FEED_PREFIX))).toBe(true);
+    expect(summary.phases.videos.status).toBe('ok');
+  });
+
   it('acquires and releases the ingestion lease around a run', async () => {
     mockHttp(baseRoutes({}));
     const { prisma } = await import('../db.js');

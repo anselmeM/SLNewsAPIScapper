@@ -55,6 +55,37 @@ describe('ingestion alert webhook', () => {
     );
   });
 
+  it('alerts when the video phase fails completely', async () => {
+    const { notifyIngestionAlert, shouldAlertIngestion } = await import('../services/ingestion/run-alert.js');
+    const post = vi.mocked(axios.post);
+    post.mockResolvedValue({ status: 204 });
+
+    const videoFailure = summary({
+      status: 'partial',
+      phases: {
+        videos: { channels_attempted: 8, channels_succeeded: 0 },
+      } as unknown as IngestionRunSummary['phases'],
+    });
+    const videoSuccess = summary({
+      status: 'partial',
+      phases: {
+        videos: { channels_attempted: 8, channels_succeeded: 1 },
+      } as unknown as IngestionRunSummary['phases'],
+    });
+
+    expect(shouldAlertIngestion(videoFailure)).toBe(true);
+    expect(shouldAlertIngestion(videoSuccess)).toBe(false);
+
+    await notifyIngestionAlert(videoFailure, 'https://hooks.example.test/abc');
+    expect(post).toHaveBeenCalledWith(
+      'https://hooks.example.test/abc',
+      expect.objectContaining({
+        text: 'SLNews ingestion partial (all video channels failed) in 1000 ms',
+      }),
+      { timeout: 5000 },
+    );
+  });
+
   it('does nothing without a webhook or for clean/partial non-deadline runs', async () => {
     const { notifyIngestionAlert } = await import('../services/ingestion/run-alert.js');
     const post = vi.mocked(axios.post);

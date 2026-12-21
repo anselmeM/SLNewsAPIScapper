@@ -119,7 +119,7 @@ Every response carries an `X-Request-Id` header. A syntactically valid inbound i
 
 ### Monitoring and alerting
 
-External observability platforms (Sentry/OTel/Prometheus) are not wired up; the scrape worker can POST failed or deadline-truncated runs to an optional `ALERT_WEBHOOK_URL` (Slack- or Discord-compatible JSON), or hook the built-in signals into Render notifications or your own tooling:
+External observability platforms (Sentry/OTel/Prometheus) are not wired up; the scrape worker can POST failed, deadline-truncated or all-video-channels-failed runs to an optional `ALERT_WEBHOOK_URL` (Slack- or Discord-compatible JSON), or hook the built-in signals into Render notifications or your own tooling:
 
 - Poll `/api/ready` and page on `503` (database unreachable).
 - Poll `/api/stats` (bearer key required) and alert on `freshness.articles.stale` / `freshness.videos.stale`. `freshness.*.lag_seconds` is the current ingestion delay; a feed with no ingested data reports `lag_seconds: null` and `stale: true` (no data is not healthy). The threshold is `FRESHNESS_MAX_AGE_MS` (default 2 hours).
@@ -189,7 +189,7 @@ The migration runs as part of the normal deploy (`prisma migrate deploy`), needs
 
 ## Ingestion pipeline
 
-`npm run scrape` (used by the hourly Render cron) and `npm run dev:all` (ingest, then serve) run one ingestion cycle: RSS/Atom article feeds → Telegraph sitemap backfill → YouTube channel feeds.
+`npm run scrape` (used by the hourly Render cron) and `npm run dev:all` (ingest, then serve) run one ingestion cycle: YouTube channel feeds (first, so archive work can never starve video sync) → RSS/Atom article feeds → missing-content repairs → image backfill → Telegraph sitemap backfill.
 
 - **Shared HTTP retry path.** Feeds, article pages, sitemap pages, and YouTube feeds all go through the same client (`fetchWithRetry`, with feeds parsed from the fetched body via `rss-parser`'s `parseString` — 15 s feed timeout). Transient network errors, `5xx`, and `429` are retried up to 3 attempts with exponential backoff (1 s, 2 s, 4 s, capped at 30 s) plus bounded jitter. `429`/`503` honour `Retry-After` (delta-seconds or HTTP-date, capped at 30 s); other `4xx` are not retried (a `404` on a numbered sitemap page means "end of sitemap"). Each request can also carry an absolute deadline so retries never extend a run past its budget.
 - **Conditional GET and persisted sitemap state.** Feed and sitemap HTTP validators (`ETag`/`Last-Modified`) are stored in `runtime_state` (`ingestion_cache`); `304 Not Modified` skips feed parsing, and sitemap walks converge on two known pages or an unchanged `lastmod` high-water mark. A persisted archive cursor resumes older sitemap pages (up to 3 per run) instead of restarting from page 1.
@@ -307,7 +307,7 @@ The repo lints with **[oxlint](https://oxc.rs)** followed by Prettier — not ES
 | `SCRAPER_USER_AGENT`       | No                                               | browser-like Chrome UA                                  | User-Agent override for all scraper HTTP requests                                                                                      |
 | `SCRAPER_REQUEST_DELAY_MS` | No                                               | `1000` (1 s)                                            | Minimum spacing between request starts to the same host; `0` disables pacing                                                           |
 | `SCRAPER_CONCURRENCY`      | No                                               | `2`                                                     | Max concurrent article-page workers per feed and concurrent video channels (minimum 1)                                                 |
-| `ALERT_WEBHOOK_URL`        | No                                               | unset (disabled)                                        | Optional Slack/Discord-compatible webhook for failed or deadline-truncated scrape runs                                                 |
+| `ALERT_WEBHOOK_URL`        | No                                               | unset (disabled)                                        | Optional Slack/Discord-compatible webhook for failed, deadline-truncated or all-video-failed scrape runs                               |
 
 ## Deploy to Render
 
