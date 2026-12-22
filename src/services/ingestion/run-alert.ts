@@ -2,13 +2,19 @@ import axios from 'axios';
 import logger from '../../logger.js';
 import type { IngestionRunSummary } from './types.js';
 
-/** Alerts fire on hard failures, deadline truncation, or a fully failed video phase. */
+/** Alerts fire on hard failures, deadline truncation, a fully failed video phase, or item/DB errors. */
 export function shouldAlertIngestion(summary: IngestionRunSummary): boolean {
   const videoPhaseFailed =
     summary.phases?.videos !== undefined &&
     summary.phases.videos.channels_attempted > 0 &&
     summary.phases.videos.channels_succeeded === 0;
-  return summary.status === 'failed' || summary.deadline_reached || videoPhaseFailed;
+  const feeds = summary.phases?.feeds;
+  // Every processed feed item failed: the feed answered but nothing landed.
+  const allFeedItemsFailed = feeds !== undefined && feeds.failed_items > 0 && feeds.created + feeds.updated === 0;
+  const videoDbErrors = (summary.phases?.videos?.errors ?? 0) > 0;
+  return (
+    summary.status === 'failed' || summary.deadline_reached || videoPhaseFailed || allFeedItemsFailed || videoDbErrors
+  );
 }
 
 /**

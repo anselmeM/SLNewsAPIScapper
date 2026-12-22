@@ -136,3 +136,13 @@ export function rememberValidator(cache: IngestionCacheState, url: string, heade
   if (etag || lastModified) cache.validators[url] = { etag, lastModified };
   else delete cache.validators[url];
 }
+
+/**
+ * Forgets a remembered validator.
+ *
+ * Used when a page/feed was not fully processed: keeping the validator would
+ * make the next conditional request a 304 and permanently skip the rest.
+ */
+export function forgetValidator(cache: IngestionCacheState, url: string): void {
+  delete cache.validators[url];
+}

@@ -21,6 +21,21 @@ import type { ContentRepairContext, ContentRepairResult } from './types.js';
 const MAX_CONTENT_REPAIRS_PER_RUN = 5;
 const MAX_CONTENT_ATTEMPTS = 3;
 
+/** Rotation offset for the two image sweeps, so a stuck row cannot starve older ones. */
+const BACKFILL_CURSOR_KEY = 'image_backfill_cursor';
+
+interface BackfillCursor {
+  missing: number;
+  stale: number;
+}
+
+async function readBackfillCursor(): Promise<BackfillCursor> {
+  const stored = await getRuntimeState<Partial<BackfillCursor>>(BACKFILL_CURSOR_KEY);
+  const offset = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+  return { missing: offset(stored?.missing), stale: offset(stored?.stale) };
+}
+
 /** Bounded sweep: fill empty images and bust stale image URLs on recent rows. */
 export async function backfillImages(deadlineAt: number): Promise<ImageBackfillStats | null> {
   if (Date.now() >= deadlineAt) return null;
@@ -30,11 +45,31 @@ export async function backfillImages(deadlineAt: number): Promise<ImageBackfillS
     archivedAt: null,
     createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
   };
-  const missingTotal = await prisma.article.count({ where: missingWhere });
+  const staleWhere = {
+    imageUrl: { not: null },
+    archivedAt: null,
+    createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+    // Fingerprinted URLs were already validated; excluding them in the query
+    // keeps them from filling the batch (they used to be skipped only after
+    // being fetched, so older rows were never reached).
+    NOT: { imageUrl: { contains: 'v=' } },
+  };
+  const [missingTotal, staleTotal] = await Promise.all([
+    prisma.article.count({ where: missingWhere }),
+    prisma.article.count({ where: staleWhere }),
+  ]);
   const limits = imageBackfillLimits(missingTotal);
+  // Rotate through the candidate set: a permanently failing row consumes one
+  // slot per pass instead of the same first slots every run, so older eligible
+  // rows are eventually processed.
+  const cursor = await readBackfillCursor();
+  const missingSkip = missingTotal > 0 ? cursor.missing % missingTotal : 0;
+  const staleSkip = staleTotal > 0 ? cursor.stale % staleTotal : 0;
+
   const missing = await prisma.article.findMany({
     where: missingWhere,
-    orderBy: { createdAt: 'desc' },
+    orderBy: { id: 'asc' },
+    skip: missingSkip,
     take: limits.missing,
     select: { id: true, link: true },
   });
@@ -57,12 +92,9 @@ export async function backfillImages(deadlineAt: number): Promise<ImageBackfillS
   }
 
   const stale = await prisma.article.findMany({
-    where: {
-      imageUrl: { not: null },
-      archivedAt: null,
-      createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
-    },
-    orderBy: { createdAt: 'desc' },
+    where: staleWhere,
+    orderBy: { id: 'asc' },
+    skip: staleSkip,
     take: limits.revalidate,
     select: { id: true, imageUrl: true },
   });
@@ -89,6 +121,10 @@ export async function backfillImages(deadlineAt: number): Promise<ImageBackfillS
       revalidated += 1;
     }
   }
+  await putRuntimeState(BACKFILL_CURSOR_KEY, {
+    missing: missingSkip + missing.length,
+    stale: staleSkip + stale.length,
+  } satisfies BackfillCursor);
   const missingRemaining = Math.max(0, missingTotal - filled);
   const previous = await getRuntimeState<ImageBackfillStats>('image_backfill');
   const alertState = evaluateImageBackfillAlert({ missingRemaining, previous });

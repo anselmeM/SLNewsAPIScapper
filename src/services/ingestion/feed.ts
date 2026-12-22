@@ -8,7 +8,7 @@ import { mapWithConcurrency } from '../../utils/concurrency.js';
 import { scraperConcurrency } from '../../config/scraper-tuning.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
-import { conditionalHeaders, createIngestionCacheState, rememberValidator } from './cache.js';
+import { conditionalHeaders, createIngestionCacheState, forgetValidator, rememberValidator } from './cache.js';
 import type { IngestionCacheState } from './cache.js';
 import { topicsForCategories } from '../../config/taxonomy.js';
 import { tagsForText } from '../team-tags.js';
@@ -273,8 +273,17 @@ async function ingestSource(
     logger.info({ source: source.name }, 'Feed not modified (304); skipping parse');
     return { created: 0, updated: 0, failed_items: 0, not_modified: true };
   }
+  let feed: Awaited<ReturnType<typeof parser.parseString>>;
+  try {
+    feed = await parser.parseString(String(feedResponse.data));
+  } catch (parseError) {
+    // Remembering a validator for a body that failed to parse would turn every
+    // later run into a 304 "success" and the feed would never be retried.
+    forgetValidator(cache, source.feedUrl);
+    throw parseError;
+  }
+  // Only a successfully parsed body may be remembered.
   rememberValidator(cache, source.feedUrl, feedResponse.headers);
-  const feed = await parser.parseString(String(feedResponse.data));
   recordSourceSuccess(source.name);
 
   const pendingItems = dedupePending(source.name, pendingFeedItems(feed.items as FeedItem[]), dedupeIndex);
@@ -298,6 +307,11 @@ async function ingestSource(
       logger.warn({ title, error: itemError }, 'Error ingesting article');
     }
   });
+  if (counts.failed_items > 0) {
+    // A stored validator would make the next run a 304 and skip the items that
+    // failed, so drop it and let the unchanged feed be re-read.
+    forgetValidator(cache, source.feedUrl);
+  }
   return counts;
 }
 

@@ -86,6 +86,31 @@ describe('ingestion alert webhook', () => {
     );
   });
 
+  it('alerts when every processed feed item failed or video writes errored', async () => {
+    const { shouldAlertIngestion } = await import('../services/ingestion/run-alert.js');
+    const phases = (overrides: Record<string, unknown>) => overrides as unknown as IngestionRunSummary['phases'];
+
+    const allItemsFailed = summary({
+      status: 'partial',
+      phases: phases({ feeds: { failed_items: 3, created: 0, updated: 0 }, videos: {} }),
+    });
+    const someLanded = summary({
+      status: 'partial',
+      phases: phases({ feeds: { failed_items: 1, created: 2, updated: 0 }, videos: {} }),
+    });
+    const videoDbError = summary({
+      status: 'partial',
+      phases: phases({
+        feeds: { failed_items: 0, created: 0, updated: 0 },
+        videos: { channels_attempted: 2, channels_succeeded: 2, errors: 1 },
+      }),
+    });
+
+    expect(shouldAlertIngestion(allItemsFailed)).toBe(true);
+    expect(shouldAlertIngestion(someLanded)).toBe(false);
+    expect(shouldAlertIngestion(videoDbError)).toBe(true);
+  });
+
   it('does nothing without a webhook or for clean/partial non-deadline runs', async () => {
     const { notifyIngestionAlert } = await import('../services/ingestion/run-alert.js');
     const post = vi.mocked(axios.post);
