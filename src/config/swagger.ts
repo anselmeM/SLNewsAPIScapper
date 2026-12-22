@@ -111,3 +111,17 @@ for (const { publicPath, sourcePath, summary, description } of PUBLIC_FEEDS) {
   }
   specPaths[publicPath] = { get: publicGet };
 }
+
+// `/v1/stats` mounts the same router as `/api/stats`, but a `v1:read`
+// credential gets a sanitized projection and is refused on the operator
+// sub-routes. Document the public view rather than the internal payload.
+const internalStats = specPaths['/api/stats']?.get;
+if (internalStats) {
+  const publicStats = structuredClone(internalStats);
+  publicStats.summary = 'Public content metrics and freshness';
+  publicStats.description =
+    'Sanitized projection for v1:read: content totals, latest timestamps and freshness. ' +
+    'Runtime metrics, ingestion history, image-backfill state and per-source counters are internal-only ' +
+    '(/api/stats with internal:read). The /sources and /image-backfill/ack sub-routes answer 403 without internal:read.';
+  specPaths['/v1/stats'] = { get: publicStats };
+}

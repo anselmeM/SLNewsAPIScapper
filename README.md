@@ -56,7 +56,7 @@ Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` r
 | GET    | `/api/ready`         | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                             |
 | GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `topic`, `from`, `to`, `q`)      |
 | GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `topic`, `from`, `to`, `q`) |
-| GET    | `/v1/stats`          | Bearer · `v1:read`       | Same aggregate stats as `/api/stats`                                                                                                    |
+| GET    | `/v1/stats`          | Bearer · `v1:read`       | Sanitized public metrics: content totals, latest timestamps and freshness                                                               |
 | GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)                        |
 | GET    | `/v1/public/videos`  | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                                   |
 | GET    | `/docs`              | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                                  |
@@ -68,10 +68,10 @@ Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/publi
 
 Two scopes gate the two API surfaces:
 
-| Scope           | Grants                                                                                                                       |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats`                                                                   |
-| `internal:read` | The legacy full-text surface used by the Salone Daily app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats` |
+| Scope           | Grants                                                                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1:read`       | All sellable routes: `/v1/news`, `/v1/videos`, `/v1/stats` (sanitized public projection)                                                                                                 |
+| `internal:read` | The legacy full-text surface used by the Salone Daily app: `/api/news`, `/api/videos`, `POST /api/videos/sync`, `/api/stats`, `/api/stats/sources`, `POST /api/stats/image-backfill/ack` |
 
 Three kinds of credential are accepted:
 
