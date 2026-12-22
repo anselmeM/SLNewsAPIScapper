@@ -13,6 +13,7 @@ import { ingestFeeds } from './feed.js';
 import { INGESTION_LEASE_GRACE_MS, acquireIngestionLease, releaseIngestionLease } from './run-lease.js';
 import { scrapeTelegraphFromSitemap } from './sitemap.js';
 import { saveIngestionRunSummary } from './run-summary.js';
+import { notifyIngestionAlert } from './run-alert.js';
 import type {
   IngestionOptions,
   IngestionPhasesSummary,
@@ -96,6 +97,10 @@ function deriveStatus(
     deadlineReached ||
     failedSources > 0 ||
     phases.feeds.skipped > 0 ||
+    // Per-item failures and video database errors are real work that did not
+    // land, even when the source itself answered.
+    phases.feeds.failed_items > 0 ||
+    phases.videos.errors > 0 ||
     phases.feeds.status === 'partial' ||
     phases.repairs.status === 'partial' ||
     phases.videos.status === 'partial'
@@ -293,7 +298,12 @@ export async function runSierraLeoneIngestion(options: IngestionOptions = {}): P
       'Ingestion cycle summary recorded',
     );
 
-    if (fatalError !== undefined) throw fatalError;
+    if (fatalError !== undefined) {
+      // The summary is already persisted; alert before rethrowing so the
+      // webhook hears about a fatal run, not only about a returned summary.
+      await notifyIngestionAlert(summary);
+      throw fatalError;
+    }
     return summary;
   } finally {
     await releaseIngestionLease(lease);

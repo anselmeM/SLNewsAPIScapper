@@ -10,11 +10,12 @@ import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
 import { normalizeArticleUrl } from '../../utils/url.js';
 import logger from '../../logger.js';
 import type { DedupeIndex } from '../dedupe.js';
-import { extractArticleParagraphs, summarizeParagraphs } from './content.js';
+import { extractArticleParagraphs, finalizeImageUrl, summarizeParagraphs } from './content.js';
 import { tagsForText } from '../team-tags.js';
 import {
   conditionalHeaders,
   createIngestionCacheState,
+  forgetValidator,
   rememberValidator,
   type IngestionCacheState,
   type SitemapCursorState,
@@ -61,9 +62,18 @@ async function loadExistingLinks(sourceName: string, deadlineAt: number): Promis
 }
 
 type SitemapPageRead =
-  { status: 'ok'; entries: SitemapEntry[] } | { status: 'not-modified' } | { status: 'end' } | { status: 'error' };
+  | { status: 'ok'; entries: SitemapEntry[]; headers: unknown }
+  | { status: 'not-modified' }
+  | { status: 'end' }
+  | { status: 'error' };
 
-/** Reads one sitemap page with conditional GET and persists validators. */
+/**
+ * Reads one sitemap page with a conditional GET.
+ *
+ * The validators are returned, not persisted: a page that later hits the
+ * deadline or the ingest cap must be fetched again next run, and a stored ETag
+ * would turn that into a 304 that silently skips the unprocessed URLs.
+ */
 async function readSitemapPage(
   source: SitemapSourceConfig,
   page: number,
@@ -87,8 +97,11 @@ async function readSitemapPage(
       logger.info({ page, source: source.name }, 'Sitemap page not modified (304)');
       return { status: 'not-modified' };
     }
-    rememberValidator(cache, sitemapUrl, response.headers);
-    return { status: 'ok', entries: parseSitemapEntries(readBody(response.data)) };
+    return {
+      status: 'ok',
+      entries: parseSitemapEntries(readBody(response.data)),
+      headers: response.headers,
+    };
   } catch (err) {
     const status = httpStatusOf(err);
     if (status !== undefined && SITEMAP_END_STATUSES.has(status)) {
@@ -100,15 +113,17 @@ async function readSitemapPage(
   }
 }
 
+type SitemapItemOutcome = 'ingested' | 'skipped' | 'failed';
+
 async function ingestSitemapUrl(
   url: string,
   source: SitemapSourceConfig,
   deadlineAt: number,
   dedupeIndex?: DedupeIndex,
-): Promise<boolean> {
+): Promise<SitemapItemOutcome> {
   if (dedupeIndex?.isDuplicate(url, '')) {
     logger.info({ url }, 'Skipping sitemap story whose link is already known from a recent run');
-    return false;
+    return 'skipped';
   }
   try {
     const pageResponse = await fetchWithRetry(
@@ -121,13 +136,15 @@ async function ingestSitemapUrl(
     const title = page$('meta[property="og:title"]').attr('content') || page$('title').text().trim() || 'Untitled';
     if (dedupeIndex?.isDuplicate(url, title)) {
       logger.info({ url, title }, 'Skipping sitemap story that duplicates a recent story from another source');
-      return false;
+      return 'skipped';
     }
     const metaDescription =
       page$('meta[property="og:description"]').attr('content') ||
       page$('meta[name="description"]').attr('content') ||
       '';
-    const imageUrl = page$('meta[property="og:image"]').attr('content') || null;
+    // Same validation as every other image path: absolutize, reject unsafe
+    // hosts, fingerprint. A rejected image is stored as null, never as the URL.
+    const imageUrl = await finalizeImageUrl(page$('meta[property="og:image"]').attr('content') || null);
     const author =
       page$('meta[property="article:author"]').attr('content') || page$('.entry-author a').text().trim() || source.name;
     const pubDateRaw =
@@ -164,10 +181,10 @@ async function ingestSitemapUrl(
       },
     });
     dedupeIndex?.add(url, title);
-    return true;
+    return 'ingested';
   } catch (itemErr) {
     logger.warn({ url, error: itemErr }, 'Sitemap item scrape failed');
-    return false;
+    return 'failed';
   }
 }
 
@@ -204,6 +221,7 @@ async function scrapeSitemapSource(
     }
 
     const result = await readSitemapPage(source, page, deadlineAt, cache);
+    const sitemapUrl = sitemapPageUrl(source, page);
     if (result.status === 'not-modified') {
       visitedPages.add(page);
       break;
@@ -236,12 +254,16 @@ async function scrapeSitemapSource(
         state.newest_lastmod = previousNewest === null ? pageMax : Math.max(previousNewest, pageMax);
       }
       if (previousNewest !== null && pageMax !== null && pageMax <= previousNewest && unknownUrls.length === 0) {
+        // Nothing new on the page and it was fully processed before: the
+        // validator is safe to keep.
+        rememberValidator(cache, sitemapUrl, result.headers);
         logger.info({ page }, 'Sitemap page 1 unchanged (lastmod high-water); stopping walk');
         break;
       }
     }
 
     if (unknownUrls.length === 0) {
+      rememberValidator(cache, sitemapUrl, result.headers);
       consecutiveKnownPages++;
       logger.info({ page, consecutiveKnownPages }, 'Sitemap page fully known');
       if (consecutiveKnownPages >= SITEMAP_KNOWN_PAGES_BEFORE_STOP) {
@@ -253,6 +275,7 @@ async function scrapeSitemapSource(
     consecutiveKnownPages = 0;
     logger.info({ page, totalUrls: urls.length, newUrls: unknownUrls.length }, 'Sitemap page found URLs');
 
+    let failed = 0;
     for (const url of unknownUrls) {
       if (existingLinks.has(url)) continue;
       if (ingested >= maxIngest) {
@@ -263,11 +286,18 @@ async function scrapeSitemapSource(
         logger.warn({ ingested, deadlineAt }, 'Ingestion deadline reached; skipping remaining sitemap items');
         return ingested;
       }
-      if (await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex)) {
+      const outcome = await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex);
+      if (outcome === 'ingested') {
         existingLinks.add(url);
         ingested++;
+      } else if (outcome === 'failed') {
+        failed++;
       }
     }
+    // Only a fully processed page may be remembered: with a validator stored,
+    // the next run would get a 304 and never retry the failed URLs.
+    if (failed === 0) rememberValidator(cache, sitemapUrl, result.headers);
+    else forgetValidator(cache, sitemapUrl);
   }
 
   if (skipArchive || state.archive_complete) return ingested;
@@ -288,6 +318,7 @@ async function scrapeSitemapSource(
     }
 
     const page = state.archive_page;
+    const sitemapUrl = sitemapPageUrl(source, page);
     const result = await readSitemapPage(source, page, deadlineAt, cache);
     if (result.status === 'end') {
       state.archive_complete = true;
@@ -296,6 +327,8 @@ async function scrapeSitemapSource(
     }
     if (result.status === 'error') break;
     if (result.status === 'not-modified') {
+      // A validator only exists for a page that was fully processed, so a 304
+      // is a real "nothing to do" and the cursor may move past it.
       state.archive_page = page + 1;
       continue;
     }
@@ -313,6 +346,7 @@ async function scrapeSitemapSource(
     );
 
     let capReached = false;
+    let failed = 0;
     for (const url of unknownUrls) {
       if (existingLinks.has(url)) continue;
       if (ingested >= maxIngest) {
@@ -324,12 +358,22 @@ async function scrapeSitemapSource(
         logger.warn({ ingested, deadlineAt }, 'Ingestion deadline reached; skipping remaining sitemap items');
         return ingested;
       }
-      if (await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex)) {
+      const outcome = await ingestSitemapUrl(url, source, deadlineAt, dedupeIndex);
+      if (outcome === 'ingested') {
         existingLinks.add(url);
         ingested++;
+      } else if (outcome === 'failed') {
+        failed++;
       }
     }
     if (capReached) return ingested;
+    if (failed > 0) {
+      // Stay on this page next run and drop the validator so the failed URLs
+      // are fetched again instead of being skipped by a 304.
+      forgetValidator(cache, sitemapUrl);
+      break;
+    }
+    rememberValidator(cache, sitemapUrl, result.headers);
     state.archive_page = page + 1;
   }
 

@@ -180,4 +180,39 @@ describe('backfillImages', () => {
       data: { imageUrl: null },
     });
   });
+
+  it('rotates the missing sweep so a stuck row cannot starve older rows', async () => {
+    mocks.count.mockResolvedValue(4);
+    mocks.previous.mockImplementation((key: string) =>
+      Promise.resolve(key === 'image_backfill_cursor' ? { missing: 2, stale: 0 } : null),
+    );
+    mocks.findMany.mockResolvedValue([]);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ imageUrl: null }),
+        orderBy: { id: 'asc' },
+        skip: 2,
+      }),
+    );
+    const { putRuntimeState } = await import('../services/runtime-state.js');
+    expect(putRuntimeState).toHaveBeenCalledWith('image_backfill_cursor', expect.objectContaining({ missing: 2 }));
+  });
+
+  it('excludes already-fingerprinted URLs from the revalidation query', async () => {
+    mocks.count.mockResolvedValue(0);
+    mocks.findMany.mockResolvedValue([]);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          NOT: { imageUrl: { contains: 'v=' } },
+        }),
+      }),
+    );
+  });
 });

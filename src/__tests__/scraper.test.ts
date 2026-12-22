@@ -40,6 +40,7 @@ vi.mock('../logger.js', () => ({
 vi.mock('axios', () => ({
   default: {
     get: vi.fn(),
+    post: vi.fn(),
   },
 }));
 
@@ -219,10 +220,25 @@ async function articleMocks() {
   };
 }
 
+/** The ingestion cache document the run persisted to runtime_state. */
+async function savedIngestionCache(): Promise<{
+  validators: Record<string, { etag: string | null; lastModified: string | null }>;
+  sitemaps: Record<string, { archive_page: number; archive_complete: boolean }>;
+}> {
+  const { prisma } = await import('../db.js');
+  const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+  const cacheCall = runtimeUpsert.mock.calls.find(
+    ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+  );
+  expect(cacheCall).toBeDefined();
+  return (cacheCall as [{ create: { value: never } }])[0].create.value;
+}
+
 beforeEach(async () => {
   vi.restoreAllMocks();
   __resetSourceHealth();
   (axios.get as Mock).mockReset();
+  (axios.post as Mock).mockReset().mockResolvedValue({ status: 204 });
 
   const mocks = await articleMocks();
   mocks.findMany.mockReset().mockResolvedValue([]);
@@ -790,6 +806,57 @@ describe('runSierraLeoneIngestion', () => {
     expect(create.pubDate).toEqual(new Date('2026-09-01T10:00:00Z'));
   });
 
+  it('remembers a sitemap validator only after the page was fully ingested', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return { data: sitemapXml([SITEMAP_STORY]), headers: { etag: '"sm-ok"' } };
+      if (url === SITEMAP_STORY)
+        return '<html><head><meta property="og:title" content="Sitemap Story"></head><body><div class="entry-content"><p>A sitemap story paragraph that is comfortably longer than forty characters.</p></div></body></html>';
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const saved = await savedIngestionCache();
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toEqual({ etag: '"sm-ok"', lastModified: null });
+  });
+
+  it('does not remember a sitemap validator when an item failed', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1))
+        return { data: sitemapXml([SITEMAP_STORY]), headers: { etag: '"sm-bad"' } };
+      if (url === SITEMAP_STORY) return httpError(500);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    // A stored validator would turn the next run into a 304 and the failed
+    // story would never be retried.
+    const saved = await savedIngestionCache();
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toBeUndefined();
+  });
+
+  it('stores null for a sitemap og:image that fails the safety probe', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([SITEMAP_STORY]);
+      if (url === SITEMAP_STORY)
+        return '<html><head><meta property="og:title" content="Sitemap Story"><meta property="og:image" content="http://169.254.169.254/latest/meta-data.jpg"></head><body><div class="entry-content"><p>A sitemap story paragraph that is comfortably longer than forty characters.</p></div></body></html>';
+      return baseRoutes({})(url);
+    });
+    const { upsert } = await articleMocks();
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ imageUrl: null }),
+      }),
+    );
+  });
+
   it('stops the recent sitemap walk after two known pages and resumes archive at the next page', async () => {
     const known = ['a', 'b', 'c', 'd'].map((slug) => `${ARTICLE_PREFIX}${slug}`);
     mockHttp((url) => {
@@ -957,6 +1024,27 @@ describe('runSierraLeoneIngestion', () => {
         }),
       }),
     );
+  });
+
+  it('notifies the alert webhook when a phase fails fatally', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    (prisma.article.findMany as Mock).mockRejectedValueOnce(new Error('database exploded'));
+    process.env.ALERT_WEBHOOK_URL = 'https://hooks.example.test/ingest';
+    try {
+      const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+      await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).rejects.toThrow('database exploded');
+
+      // The summary is persisted first and the webhook hears about it before
+      // the error leaves the process.
+      expect(axios.post as Mock).toHaveBeenCalledWith(
+        'https://hooks.example.test/ingest',
+        expect.objectContaining({ text: expect.stringContaining('SLNews ingestion failed') }),
+        { timeout: 5000 },
+      );
+    } finally {
+      delete process.env.ALERT_WEBHOOK_URL;
+    }
   });
 
   it('skips the run when another process holds the ingestion lease', async () => {
@@ -1149,22 +1237,52 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toEqual({
+      etag: '"feed-v2"',
+      lastModified: 'Thu, 22 Oct 2026 00:00:00 GMT',
+    });
+  });
+
+  it('does not remember a validator for a feed that failed to parse', async () => {
     const { prisma } = await import('../db.js');
-    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
-    const cacheCall = runtimeUpsert.mock.calls.find(
-      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+    (prisma.runtimeState.findUnique as Mock).mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache'
+        ? Promise.resolve({
+            value: { validators: { [FEED_URLS[0]]: { etag: '"old"', lastModified: null } }, sitemaps: {} },
+          })
+        : Promise.resolve(null),
     );
-    expect(cacheCall?.[0]).toEqual(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          value: expect.objectContaining({
-            validators: expect.objectContaining({
-              [FEED_URLS[0]]: { etag: '"feed-v2"', lastModified: 'Thu, 22 Oct 2026 00:00:00 GMT' },
-            }),
-          }),
-        }),
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) return { data: '<rss><channel><item>unclosed', headers: { etag: '"new"' } };
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    // A stored validator would make every later run a 304 "success".
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toBeUndefined();
+    expect(summary.phases.feeds.failed).toBeGreaterThan(0);
+  });
+
+  it('drops the feed validator when an item failed so it is retried', async () => {
+    const link = `${ARTICLE_PREFIX}retry-me`;
+    mockHttp(
+      baseRoutes({
+        [FEED_URLS[0]]: [{ link, title: 'Retry Me' }],
       }),
     );
+    const { upsert } = await articleMocks();
+    upsert.mockReset().mockRejectedValueOnce(new Error('database hiccup')).mockResolvedValue({ id: 1 });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toBeUndefined();
+    expect(summary.phases.feeds.failed_items).toBeGreaterThan(0);
   });
 
   it('uses sitemap conditional headers and resumes the persisted archive cursor', async () => {
