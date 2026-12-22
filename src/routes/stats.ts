@@ -6,6 +6,8 @@ import { getSourceHealthSnapshot } from '../services/source-health-store.js';
 import { acknowledgeImageBackfill, imageBackfillSnapshot } from '../services/image-metrics.js';
 import { getRuntimeState, putRuntimeState } from '../services/runtime-state.js';
 import { getIngestionRunSummary } from '../services/ingestion/run-summary.js';
+import { SCOPES } from '../auth/apiKeys.js';
+import { hasScope, requireScopes } from '../auth/authorize.js';
 
 const router = Router();
 
@@ -46,6 +48,7 @@ function freshness(latestIngestedAt: Date | null | undefined): Freshness {
  * /api/stats:
  *   get:
  *     summary: Aggregated metrics and database freshness stats
+ *     description: Full operator view. `/v1/stats` returns a sanitized projection of this.
  *     security:
  *       - bearerAuth: []
  *     responses:
@@ -54,7 +57,7 @@ function freshness(latestIngestedAt: Date | null | undefined): Freshness {
  *       401:
  *         description: Unauthorized
  */
-router.get('/', async (_req: Request, res: Response) => {
+router.get('/', async (req: Request, res: Response) => {
   try {
     const [
       totalArticles,
@@ -121,7 +124,7 @@ router.get('/', async (_req: Request, res: Response) => {
     }
 
     res.set('Cache-Control', 'private, max-age=60');
-    res.json({
+    const payload = {
       status: 'ok',
       timestamp: new Date().toISOString(),
       runtime: runtimeMetrics(),
@@ -148,7 +151,31 @@ router.get('/', async (_req: Request, res: Response) => {
         articles: freshness(latestArticleIngested?.createdAt),
         videos: freshness(latestVideoIngested?.createdAt),
       },
-    });
+    };
+
+    // `/v1/stats` also mounts this router for `v1:read` customers. They get the
+    // public projection only: runtime, run history, image backfill and the
+    // per-source/quality counters describe our infrastructure, not the API.
+    if (!hasScope(req.auth, SCOPES.INTERNAL_READ)) {
+      res.json({
+        status: payload.status,
+        timestamp: payload.timestamp,
+        articles: {
+          total: payload.articles.total,
+          latest_pub_date: payload.articles.latest_pub_date,
+          latest_ingested_at: payload.articles.latest_ingested_at,
+        },
+        videos: {
+          total: payload.videos.total,
+          latest_published_at: payload.videos.latest_published_at,
+          latest_ingested_at: payload.videos.latest_ingested_at,
+        },
+        freshness: payload.freshness,
+      });
+      return;
+    }
+
+    res.json(payload);
   } catch (error) {
     logger.error(error, 'Failed to retrieve stats');
     res.status(500).json({ error: 'Failed to retrieve system statistics' });
@@ -160,14 +187,16 @@ router.get('/', async (_req: Request, res: Response) => {
  * /api/stats/sources:
  *   get:
  *     summary: Per-source ingestion health and backoff state
- *     description: Persisted snapshot written by the scrape worker, including news feeds and video channels.
+ *     description: Internal operator view. Requires the internal:read scope.
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
  *         description: Persisted health of each news feed and video channel seen by the worker
+ *       403:
+ *         description: Credential lacks internal:read
  */
-router.get('/sources', async (_req: Request, res: Response) => {
+router.get('/sources', requireScopes(SCOPES.INTERNAL_READ), async (_req: Request, res: Response) => {
   try {
     res.json(await getSourceHealthSnapshot());
   } catch (error) {
@@ -181,7 +210,7 @@ router.get('/sources', async (_req: Request, res: Response) => {
  * dead-letter list, then persists the reset so the next worker run does not
  * resurrect the old alert from runtime_state.
  */
-router.post('/image-backfill/ack', async (_req: Request, res: Response) => {
+router.post('/image-backfill/ack', requireScopes(SCOPES.INTERNAL_READ), async (_req: Request, res: Response) => {
   try {
     const snapshot = acknowledgeImageBackfill();
     await putRuntimeState('image_backfill', snapshot);

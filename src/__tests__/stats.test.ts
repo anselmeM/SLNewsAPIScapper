@@ -323,4 +323,39 @@ describe('GET /v1/stats', () => {
     expect(res.body.runtime).toBeDefined();
     expect(res.body.freshness).toBeDefined();
   });
+
+  it('serves only the public projection to a v1:read credential', async () => {
+    process.env.STATIC_KEY_SCOPES = 'v1:read';
+    try {
+      const res = await app.get('/v1/stats').set(AUTH);
+
+      expect(res.status).toBe(200);
+      expect(res.body.articles.total).toBe(100);
+      expect(res.body.freshness).toBeDefined();
+      // Infrastructure detail stays on the internal view.
+      expect(res.body.runtime).toBeUndefined();
+      expect(res.body.ingestion).toBeUndefined();
+      expect(res.body.image_backfill).toBeUndefined();
+      expect(res.body.articles.by_source).toBeUndefined();
+      expect(res.body.articles.missing_date).toBeUndefined();
+    } finally {
+      delete process.env.STATIC_KEY_SCOPES;
+    }
+  });
+
+  it('forbids source health and backfill acknowledgement to v1:read', async () => {
+    process.env.STATIC_KEY_SCOPES = 'v1:read';
+    try {
+      expect((await app.get('/v1/stats/sources').set(AUTH)).status).toBe(403);
+      expect((await app.post('/v1/stats/image-backfill/ack').set(AUTH)).status).toBe(403);
+    } finally {
+      delete process.env.STATIC_KEY_SCOPES;
+    }
+  });
+
+  it('keeps the internal routes for an internal credential', async () => {
+    const res = await app.get('/v1/stats/sources').set(AUTH);
+
+    expect(res.status).toBe(200);
+  });
 });
