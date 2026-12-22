@@ -189,7 +189,11 @@ describe('verifyApiKey', () => {
     const rawKey = generateApiKey();
     apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 7, scopes: [SCOPES.V1_READ] }));
 
-    await expect(verifyApiKey(rawKey)).resolves.toEqual({ id: 7, scopes: [SCOPES.V1_READ] });
+    await expect(verifyApiKey(rawKey)).resolves.toEqual({
+      id: 7,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: null,
+    });
     expect(apiKeyFindUnique).toHaveBeenCalledWith({
       where: { keyHash: hashApiKey(rawKey) },
       select: { id: true, scopes: true, active: true, expiresAt: true },
@@ -206,8 +210,13 @@ describe('verifyApiKey', () => {
     apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt: new Date(Date.now() - 1_000) }));
     await expect(verifyApiKey(generateApiKey())).resolves.toBeNull();
 
-    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 8, expiresAt: new Date(Date.now() + 60_000) }));
-    await expect(verifyApiKey(generateApiKey())).resolves.toEqual({ id: 8, scopes: [SCOPES.V1_READ] });
+    const futureExpiry = new Date(Date.now() + 60_000);
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 8, expiresAt: futureExpiry }));
+    await expect(verifyApiKey(generateApiKey())).resolves.toEqual({
+      id: 8,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: futureExpiry.getTime(),
+    });
   });
 
   it('returns null for unknown keys', async () => {
@@ -278,6 +287,27 @@ describe('verification cache', () => {
     vi.setSystemTime(new Date('2026-08-07T12:00:02.000Z'));
     await verifyApiKey(rawKey);
     expect(apiKeyFindUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('never serves a key from cache past its own expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-07T12:00:00.000Z'));
+    process.env.API_KEY_CACHE_TTL_MS = '60000';
+    const rawKey = generateApiKey();
+    const expiresAt = new Date('2026-08-07T12:00:01.000Z');
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt }));
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt }));
+
+    await expect(verifyApiKey(rawKey)).resolves.toMatchObject({
+      expiresAt: expiresAt.getTime(),
+    });
+    // The cache TTL (60 s) outlives the key (1 s): the key expiry must win.
+    vi.setSystemTime(new Date('2026-08-07T12:00:02.000Z'));
+
+    await expect(verifyApiKey(rawKey)).resolves.toBeNull();
+
+    expect(apiKeyFindUnique).toHaveBeenCalledTimes(2);
+    delete process.env.API_KEY_CACHE_TTL_MS;
   });
 
   it('expires negative entries after 5s', async () => {
@@ -356,7 +386,11 @@ describe('usage metering', () => {
     apiKeyUpdate.mockRejectedValue(new Error('write failed'));
     apiKeyUsageUpsert.mockRejectedValue(new Error('write failed'));
 
-    await expect(verifyApiKey(rawKey)).resolves.toEqual({ id: 23, scopes: [SCOPES.V1_READ] });
+    await expect(verifyApiKey(rawKey)).resolves.toEqual({
+      id: 23,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: null,
+    });
     await vi.waitFor(() => expect(logWarn).toHaveBeenCalled());
     expect(logWarn).toHaveBeenCalledWith(
       expect.objectContaining({ keyId: 23, operation: 'usage' }),

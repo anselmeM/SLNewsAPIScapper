@@ -401,6 +401,17 @@ const handleError: express.ErrorRequestHandler = (err, req, res, next) => {
   const path = req.originalUrl.split('?')[0];
   const request_id = req.id;
 
+  // body-parser attaches the offending body to its SyntaxError and its message
+  // quotes a fragment of it. That body can contain credentials, so a malformed
+  // JSON body is logged with fixed fields only and never with `error.message`.
+  const isJsonParseError =
+    status === 400 && ((err as { type?: unknown })?.type === 'entity.parse.failed' || error instanceof SyntaxError);
+  if (isJsonParseError) {
+    logger.warn({ name: error.name, status, path, request_id }, 'Malformed JSON request body rejected');
+    res.status(400).json({ error: 'Bad request', request_id });
+    return;
+  }
+
   if (status < 500) {
     logger.warn({ name: error.name, message: error.message, status, path, request_id }, 'Request rejected');
     res.status(status).json({ error: status === 400 ? 'Bad request' : 'Request failed', request_id });

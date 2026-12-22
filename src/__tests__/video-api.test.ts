@@ -24,6 +24,7 @@ vi.mock('../db.js', () => ({
       count: vi.fn().mockResolvedValue(1),
     },
     $queryRaw: vi.fn(),
+    $queryRawUnsafe: vi.fn().mockResolvedValue([{ key: 'ingestion_lease' }]),
     $disconnect: vi.fn(),
   },
 }));
@@ -280,6 +281,29 @@ describe('POST /api/videos/sync', () => {
     const second = await app.post('/api/videos/sync').set('Authorization', 'Bearer test-key-123');
     expect(second.status).toBe(200);
     expect(vi.mocked(runSierraLeoneVideoIngestion)).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a manual sync while another ingestion holds the shared lease', async () => {
+    vi.mocked(runSierraLeoneVideoIngestion).mockClear();
+    (prisma.$queryRawUnsafe as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
+
+    const res = await app.post('/api/videos/sync').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'Ingestion already in progress' });
+    expect(runSierraLeoneVideoIngestion).not.toHaveBeenCalled();
+  });
+
+  it('releases the shared ingestion lease after a manual sync', async () => {
+    const raw = prisma.$queryRawUnsafe as ReturnType<typeof vi.fn>;
+    raw.mockClear();
+
+    const res = await app.post('/api/videos/sync').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(200);
+    const statements = raw.mock.calls.map(([sql]) => String(sql));
+    expect(statements[0]).toContain('INSERT INTO "runtime_state"');
+    expect(statements[statements.length - 1]).toContain('DELETE FROM "runtime_state"');
   });
 });
 

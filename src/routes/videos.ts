@@ -3,6 +3,11 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
 import { loadSourceHealth, saveSourceHealth } from '../services/source-health-store.js';
+import {
+  acquireIngestionLease,
+  releaseIngestionLease,
+  INGESTION_LEASE_GRACE_MS,
+} from '../services/ingestion/run-lease.js';
 import { parsePositiveInt } from '../utils/query.js';
 import { parsePagination } from '../utils/pagination.js';
 import { buildVideoWhere, parseListFilters } from '../utils/listFilters.js';
@@ -11,6 +16,9 @@ import logger from '../logger.js';
 const router = Router();
 
 const DEFAULT_VIDEO_SYNC_COOLDOWN_MS = 30_000;
+
+/** Upper bound for one manual video sync; the lease expires after it plus grace. */
+const MANUAL_VIDEO_SYNC_LEASE_MS = 5 * 60_000;
 
 // Manual sync overlap guard. Module-level state is intentional: a single API
 // process should never run two ingestion cycles at once (the hourly cron is the
@@ -161,6 +169,15 @@ router.post('/sync', async (_req: Request, res: Response) => {
   }
 
   videoSyncInFlight = true;
+  // Share the worker's ingestion lease: the hourly cron runs in another
+  // process, so the in-memory flag alone cannot stop a manual sync from
+  // overlapping it (and clobbering the same source-health document).
+  const lease = await acquireIngestionLease(MANUAL_VIDEO_SYNC_LEASE_MS + INGESTION_LEASE_GRACE_MS);
+  if (!lease) {
+    videoSyncInFlight = false;
+    res.status(409).json({ error: 'Ingestion already in progress' });
+    return;
+  }
   try {
     // Share the worker's persisted per-channel health so manual syncs honour
     // existing backoff and report their results on /api/stats/sources.
@@ -179,6 +196,7 @@ router.post('/sync', async (_req: Request, res: Response) => {
     logger.error(error, 'Manual video sync failed');
     res.status(500).json({ error: 'Video ingestion failed' });
   } finally {
+    await releaseIngestionLease(lease);
     videoSyncInFlight = false;
     videoSyncCooldownUntil = Date.now() + videoSyncCooldownMs();
   }
