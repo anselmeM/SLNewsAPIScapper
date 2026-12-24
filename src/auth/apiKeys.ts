@@ -69,6 +69,8 @@ export function generateApiKey(): string {
 export interface VerifiedApiKey {
   id: number;
   scopes: string[];
+  /** Row expiry in epoch ms; null when the key never expires. */
+  expiresAt: number | null;
 }
 
 interface CacheEntry {
@@ -92,7 +94,11 @@ function cacheTtlMs(): number {
 function readCache(keyHash: string): VerifiedApiKey | null | undefined {
   const entry = cache.get(keyHash);
   if (!entry) return undefined;
-  if (entry.expiresAt <= Date.now()) {
+  const now = Date.now();
+  // A key can expire while its positive entry is still inside the cache TTL;
+  // the row expiry wins over the cache lifetime.
+  const keyExpired = entry.verified?.expiresAt != null && entry.verified.expiresAt <= now;
+  if (entry.expiresAt <= now || keyExpired) {
     cache.delete(keyHash);
     return undefined;
   }
@@ -100,14 +106,17 @@ function readCache(keyHash: string): VerifiedApiKey | null | undefined {
 }
 
 function writeCache(keyHash: string, verified: VerifiedApiKey | null): void {
+  const now = Date.now();
+  // Never let a cached "valid" outlive the key itself.
+  const ttl = verified
+    ? Math.min(cacheTtlMs(), (verified.expiresAt ?? Number.POSITIVE_INFINITY) - now)
+    : API_KEY_NEGATIVE_CACHE_TTL_MS;
+  if (ttl <= 0) return;
   if (cache.size >= API_KEY_CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) cache.delete(oldestKey);
   }
-  cache.set(keyHash, {
-    verified,
-    expiresAt: Date.now() + (verified ? cacheTtlMs() : API_KEY_NEGATIVE_CACHE_TTL_MS),
-  });
+  cache.set(keyHash, { verified, expiresAt: now + ttl });
 }
 
 // Last `lastUsedAt` write per key, so the column is updated at most once/minute
@@ -178,7 +187,11 @@ export async function verifyApiKey(raw: string): Promise<VerifiedApiKey | null> 
   const nowMs = Date.now();
   const verified =
     record && record.active && (record.expiresAt === null || record.expiresAt.getTime() > nowMs)
-      ? { id: record.id, scopes: record.scopes }
+      ? {
+          id: record.id,
+          scopes: record.scopes,
+          expiresAt: record.expiresAt?.getTime() ?? null,
+        }
       : null;
 
   writeCache(keyHash, verified);

@@ -24,10 +24,10 @@ export function extractRealLink(rawLink: string): string {
       const decoded = decodeURIComponent(rawLink);
       const match = decoded.match(/href="([^"]+)"/);
       if (match) {
-        const href = match[1];
-        if (href.startsWith('/')) {
-          link = new URL(rawLink).origin + href;
-        } else {
+        const href = match[1].trim();
+        try {
+          link = new URL(href, rawLink).href;
+        } catch {
           link = href;
         }
       }
@@ -46,6 +46,178 @@ export function paragraphsFromHtml(html: string): string[] {
     if (text && text.length > 40) paragraphs.push(text);
   });
   return paragraphs;
+}
+
+const FALLBACK_MIN_PARAGRAPH_LENGTH = 40;
+const MAX_JSONLD_NODES = 500;
+
+function normalizeParagraph(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function uniqueParagraphs(values: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (!seen.has(value)) {
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
+}
+
+/** Extracts `articleBody` paragraphs from JSON-LD blocks (common on paywalled/JS pages). */
+export function extractJsonLdParagraphs(html: string): string[] {
+  const $ = cheerio.load(html);
+  const bodies: string[] = [];
+  let visited = 0;
+
+  const visit = (value: unknown, depth: number): void => {
+    if (visited >= MAX_JSONLD_NODES || depth > 8 || value === null || typeof value !== 'object') return;
+    visited += 1;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if (typeof record.articleBody === 'string') bodies.push(record.articleBody);
+    for (const [key, nested] of Object.entries(record)) {
+      if (key === 'articleBody') continue;
+      if (nested && typeof nested === 'object') visit(nested, depth + 1);
+    }
+  };
+
+  $('script[type="application/ld+json"]').each((_, node) => {
+    try {
+      visit(JSON.parse($(node).text()), 0);
+    } catch {
+      // ignore malformed JSON-LD
+    }
+  });
+
+  const paragraphs: string[] = [];
+  for (const body of bodies) {
+    const chunks = body
+      .split(/\r?\n\s*\r?\n/)
+      .map(normalizeParagraph)
+      .filter((chunk) => chunk.length > 0);
+    paragraphs.push(...chunks);
+  }
+  return uniqueParagraphs(paragraphs);
+}
+
+/**
+ * Readability-style fallback when the configured selector no longer matches:
+ * strip page chrome, then pick the article/main container with the most
+ * substantive paragraphs and finally fall back to all long paragraphs.
+ */
+export function extractFallbackParagraphs(html: string): string[] {
+  const $ = cheerio.load(html);
+  $(
+    'script, style, noscript, template, nav, header, footer, aside, form, .share, .sharedaddy, .social, .related, .comments, [role="navigation"], [aria-hidden="true"]',
+  ).remove();
+
+  const containers = [
+    'article',
+    'main',
+    '[itemprop="articleBody"]',
+    '.entry-content',
+    '.post-content',
+    '.article-content',
+    '.node__content',
+    '.field--name-body',
+    '.td-post-content',
+    '.tdb-block-inner',
+  ];
+  let best: string[] = [];
+  for (const container of containers) {
+    $(container).each((_, el) => {
+      const paragraphs: string[] = [];
+      $(el)
+        .find('p')
+        .each((__, p) => {
+          const text = normalizeParagraph($(p).text());
+          if (text.length >= FALLBACK_MIN_PARAGRAPH_LENGTH) paragraphs.push(text);
+        });
+      if (paragraphs.length === 0) {
+        // Some page builders emit paragraphs as leaf divs without <p> tags.
+        $(el)
+          .find('div')
+          .each((__, div) => {
+            if ($(div).find('p, div, section').length > 0) return;
+            const text = normalizeParagraph($(div).text());
+            if (text.length >= FALLBACK_MIN_PARAGRAPH_LENGTH) paragraphs.push(text);
+          });
+      }
+      const deduped = uniqueParagraphs(paragraphs);
+      if (deduped.length > best.length) best = deduped;
+    });
+  }
+  if (best.length > 0) return best;
+
+  const loose: string[] = [];
+  $('p').each((_, p) => {
+    const text = normalizeParagraph($(p).text());
+    if (text.length >= FALLBACK_MIN_PARAGRAPH_LENGTH) loose.push(text);
+  });
+  return uniqueParagraphs(loose);
+}
+
+/**
+ * Configured selector first; when a publisher changes markup or renders the
+ * body with JS, fall back to JSON-LD `articleBody` and then readability-style
+ * extraction. Never fabricates paragraphs from meta descriptions.
+ */
+export function extractArticleParagraphs(html: string, selector: string): string[] {
+  const $ = cheerio.load(html);
+  const configured: string[] = [];
+  $(selector).each((_, el) => {
+    const text = normalizeParagraph($(el).text());
+    if (text) configured.push(text);
+  });
+  if (configured.length > 0) return uniqueParagraphs(configured);
+
+  const jsonLd = extractJsonLdParagraphs(html);
+  if (jsonLd.length > 0) return jsonLd;
+  return extractFallbackParagraphs(html);
+}
+
+export function summarizeParagraphs(paragraphs: readonly string[], maxLength = 300): string | null {
+  const joined = normalizeParagraph(paragraphs.join(' '));
+  if (!joined) return null;
+  if (joined.length <= maxLength) return joined;
+  const slice = joined.slice(0, maxLength - 1);
+  const boundary = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (boundary >= Math.floor(maxLength * 0.5)) return slice.slice(0, boundary + 1).trim();
+  const space = slice.lastIndexOf(' ');
+  return `${(space > 0 ? slice.slice(0, space) : slice).trim()}…`;
+}
+
+/** True when the configured selector yields at least one non-empty paragraph. */
+export function selectorHasParagraphs(html: string, selector: string): boolean {
+  const $ = cheerio.load(html);
+  let found = false;
+  $(selector).each((_, el) => {
+    if (normalizeParagraph($(el).text())) found = true;
+  });
+  return found;
+}
+
+/** Best available page summary from og/meta description tags. */
+export function extractPageDescription(html: string): string | null {
+  const $ = cheerio.load(html);
+  const candidates = [
+    'meta[property="og:description"]',
+    'meta[name="description"]',
+    'meta[name="twitter:description"]',
+    'meta[property="twitter:description"]',
+  ];
+  for (const selector of candidates) {
+    const value = normalizeParagraph($(selector).attr('content') ?? '');
+    if (value) return value.slice(0, 500);
+  }
+  return null;
 }
 
 function firstImageFromHtml(html: string): string | null {
@@ -220,30 +392,31 @@ export function contentRepairUpdate(
 }
 
 /**
- * Fetches an article page once for ingest. Returns both the selector paragraphs
- * and the og:image so a new article costs a single request instead of two.
+ * Fetches an article page once for ingest. Returns the extracted paragraphs,
+ * og:image and a meta-description fallback so a new article costs a single
+ * request instead of two or three.
  */
 export async function fetchArticlePage(
   url: string,
   selector: string,
-): Promise<{ paragraphs: string[]; imageUrl: string | null }> {
+): Promise<{ paragraphs: string[]; imageUrl: string | null; description: string | null }> {
   try {
     const { data } = await fetchWithRetry(url, {
       timeout: ARTICLE_PAGE_TIMEOUT_MS,
       headers: { 'User-Agent': USER_AGENT },
     });
-    const $ = cheerio.load(data);
-    const paragraphs: string[] = [];
-    $(selector).each((_, el) => {
-      const text = $(el).text().trim();
-      if (text) paragraphs.push(text);
-    });
-
+    const html = String(data);
+    const $ = cheerio.load(html);
+    const paragraphs = extractArticleParagraphs(html, selector);
     const ogImage = firstPageImage(String($.html()));
-    return { paragraphs, imageUrl: ogImage ? absolutizeUrl(ogImage, url) : null };
+    return {
+      paragraphs,
+      imageUrl: ogImage ? absolutizeUrl(ogImage, url) : null,
+      description: extractPageDescription(html),
+    };
   } catch (err) {
     logger.warn({ url, err }, 'Failed to parse article page');
-    return { paragraphs: [], imageUrl: null };
+    return { paragraphs: [], imageUrl: null, description: null };
   }
 }
 

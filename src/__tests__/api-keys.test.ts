@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
-import { verifyToken } from '@clerk/backend';
+import { jwtVerify } from 'jose';
 import { prisma } from '../db.js';
 import logger from '../logger.js';
 import {
@@ -53,15 +53,22 @@ vi.mock('../logger.js', () => ({
   },
 }));
 
-// The auth middleware's Clerk boundary is mocked (no network/JWKS); the Clerk
-// wrapper itself still runs.
-vi.mock('@clerk/backend', () => ({ verifyToken: vi.fn() }));
+// The auth middleware's jose boundary is mocked (no network/JWKS); the Better
+// Auth verification wrapper itself still runs.
+vi.mock('jose', async () => {
+  const actual = await vi.importActual<typeof import('jose')>('jose');
+  return {
+    ...actual,
+    createRemoteJWKSet: vi.fn(() => 'test-jwks' as never),
+    jwtVerify: vi.fn(),
+  };
+});
 
 const apiKeyFindUnique = prisma.apiKey.findUnique as unknown as ReturnType<typeof vi.fn>;
 const apiKeyUpdate = prisma.apiKey.update as unknown as ReturnType<typeof vi.fn>;
 const apiKeyUsageUpsert = prisma.apiKeyUsage.upsert as unknown as ReturnType<typeof vi.fn>;
 const articleFindMany = prisma.article.findMany as unknown as ReturnType<typeof vi.fn>;
-const verifyTokenMock = vi.mocked(verifyToken);
+const verifyJwtMock = vi.mocked(jwtVerify);
 const logDebug = logger.debug as unknown as ReturnType<typeof vi.fn>;
 const logInfo = logger.info as unknown as ReturnType<typeof vi.fn>;
 const logWarn = logger.warn as unknown as ReturnType<typeof vi.fn>;
@@ -72,10 +79,10 @@ const VALID_JWT = 'header.payload.valid-signature';
 
 const originalEnv = {
   API_KEY: process.env.API_KEY,
-  CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
-  CLERK_AUTHORIZED_PARTIES: process.env.CLERK_AUTHORIZED_PARTIES,
+  BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
+  BETTER_AUTH_JWKS_URL: process.env.BETTER_AUTH_JWKS_URL,
   STATIC_KEY_SCOPES: process.env.STATIC_KEY_SCOPES,
-  CLERK_SCOPES: process.env.CLERK_SCOPES,
+  BETTER_AUTH_SCOPES: process.env.BETTER_AUTH_SCOPES,
   API_KEY_CACHE_TTL_MS: process.env.API_KEY_CACHE_TTL_MS,
   NODE_ENV: process.env.NODE_ENV,
 };
@@ -97,18 +104,21 @@ beforeEach(() => {
   clearApiKeyCache();
 
   process.env.API_KEY = STATIC_KEY;
-  delete process.env.CLERK_SECRET_KEY;
-  delete process.env.CLERK_AUTHORIZED_PARTIES;
+  delete process.env.BETTER_AUTH_URL;
+  delete process.env.BETTER_AUTH_JWKS_URL;
   delete process.env.STATIC_KEY_SCOPES;
-  delete process.env.CLERK_SCOPES;
+  delete process.env.BETTER_AUTH_SCOPES;
   delete process.env.API_KEY_CACHE_TTL_MS;
 
   apiKeyFindUnique.mockResolvedValue(null);
   apiKeyUpdate.mockResolvedValue({});
   apiKeyUsageUpsert.mockResolvedValue({});
   articleFindMany.mockResolvedValue([]);
-  verifyTokenMock.mockImplementation(
-    async () => ({ sub: 'user_test' }) as unknown as Awaited<ReturnType<typeof verifyToken>>,
+  verifyJwtMock.mockImplementation(
+    async () =>
+      ({ payload: { sub: 'ba_user_test' }, protectedHeader: { alg: 'EdDSA' } }) as unknown as Awaited<
+        ReturnType<typeof jwtVerify>
+      >,
   );
 });
 
@@ -179,7 +189,11 @@ describe('verifyApiKey', () => {
     const rawKey = generateApiKey();
     apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 7, scopes: [SCOPES.V1_READ] }));
 
-    await expect(verifyApiKey(rawKey)).resolves.toEqual({ id: 7, scopes: [SCOPES.V1_READ] });
+    await expect(verifyApiKey(rawKey)).resolves.toEqual({
+      id: 7,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: null,
+    });
     expect(apiKeyFindUnique).toHaveBeenCalledWith({
       where: { keyHash: hashApiKey(rawKey) },
       select: { id: true, scopes: true, active: true, expiresAt: true },
@@ -196,8 +210,13 @@ describe('verifyApiKey', () => {
     apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt: new Date(Date.now() - 1_000) }));
     await expect(verifyApiKey(generateApiKey())).resolves.toBeNull();
 
-    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 8, expiresAt: new Date(Date.now() + 60_000) }));
-    await expect(verifyApiKey(generateApiKey())).resolves.toEqual({ id: 8, scopes: [SCOPES.V1_READ] });
+    const futureExpiry = new Date(Date.now() + 60_000);
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ id: 8, expiresAt: futureExpiry }));
+    await expect(verifyApiKey(generateApiKey())).resolves.toEqual({
+      id: 8,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: futureExpiry.getTime(),
+    });
   });
 
   it('returns null for unknown keys', async () => {
@@ -268,6 +287,27 @@ describe('verification cache', () => {
     vi.setSystemTime(new Date('2026-08-07T12:00:02.000Z'));
     await verifyApiKey(rawKey);
     expect(apiKeyFindUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('never serves a key from cache past its own expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-07T12:00:00.000Z'));
+    process.env.API_KEY_CACHE_TTL_MS = '60000';
+    const rawKey = generateApiKey();
+    const expiresAt = new Date('2026-08-07T12:00:01.000Z');
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt }));
+    apiKeyFindUnique.mockResolvedValueOnce(activeRecord({ expiresAt }));
+
+    await expect(verifyApiKey(rawKey)).resolves.toMatchObject({
+      expiresAt: expiresAt.getTime(),
+    });
+    // The cache TTL (60 s) outlives the key (1 s): the key expiry must win.
+    vi.setSystemTime(new Date('2026-08-07T12:00:02.000Z'));
+
+    await expect(verifyApiKey(rawKey)).resolves.toBeNull();
+
+    expect(apiKeyFindUnique).toHaveBeenCalledTimes(2);
+    delete process.env.API_KEY_CACHE_TTL_MS;
   });
 
   it('expires negative entries after 5s', async () => {
@@ -346,7 +386,11 @@ describe('usage metering', () => {
     apiKeyUpdate.mockRejectedValue(new Error('write failed'));
     apiKeyUsageUpsert.mockRejectedValue(new Error('write failed'));
 
-    await expect(verifyApiKey(rawKey)).resolves.toEqual({ id: 23, scopes: [SCOPES.V1_READ] });
+    await expect(verifyApiKey(rawKey)).resolves.toEqual({
+      id: 23,
+      scopes: [SCOPES.V1_READ],
+      expiresAt: null,
+    });
     await vi.waitFor(() => expect(logWarn).toHaveBeenCalled());
     expect(logWarn).toHaveBeenCalledWith(
       expect.objectContaining({ keyId: 23, operation: 'usage' }),
@@ -414,15 +458,15 @@ describe('scope enforcement on the HTTP surface', () => {
     expect(res.body.error).toContain('Unauthorized');
   });
 
-  it('rejects an unknown customer key with 401 without trying Clerk', async () => {
-    process.env.CLERK_SECRET_KEY = 'sk_test_clerk_secret';
+  it('rejects an unknown customer key with 401 without trying Better Auth', async () => {
+    process.env.BETTER_AUTH_URL = 'https://auth.example.test';
     apiKeyFindUnique.mockResolvedValue(null);
 
     const res = await app.get('/v1/news').set('Authorization', `Bearer ${generateApiKey()}`);
 
     expect(res.status).toBe(401);
     expect(res.body.error).toContain('Unauthorized');
-    expect(verifyTokenMock).not.toHaveBeenCalled();
+    expect(verifyJwtMock).not.toHaveBeenCalled();
     expect(logWarn).not.toHaveBeenCalled();
   });
 
@@ -445,17 +489,17 @@ describe('scope enforcement on the HTTP surface', () => {
     expect(apiRes.body.required_scope).toBe(SCOPES.INTERNAL_READ);
   });
 
-  it('gives Clerk session JWTs both scopes by default', async () => {
-    process.env.CLERK_SECRET_KEY = 'sk_test_clerk_secret';
+  it('gives Better Auth JWTs both scopes by default', async () => {
+    process.env.BETTER_AUTH_URL = 'https://auth.example.test';
 
     expect((await app.get('/v1/news').set('Authorization', `Bearer ${VALID_JWT}`)).status).toBe(200);
     expect((await app.get('/api/news').set('Authorization', `Bearer ${VALID_JWT}`)).status).toBe(200);
-    expect(verifyTokenMock).toHaveBeenCalledTimes(2);
+    expect(verifyJwtMock).toHaveBeenCalledTimes(2);
   });
 
-  it('honours a narrowed CLERK_SCOPES', async () => {
-    process.env.CLERK_SECRET_KEY = 'sk_test_clerk_secret';
-    process.env.CLERK_SCOPES = SCOPES.V1_READ;
+  it('honours a narrowed BETTER_AUTH_SCOPES', async () => {
+    process.env.BETTER_AUTH_URL = 'https://auth.example.test';
+    process.env.BETTER_AUTH_SCOPES = SCOPES.V1_READ;
 
     expect((await app.get('/v1/news').set('Authorization', `Bearer ${VALID_JWT}`)).status).toBe(200);
     const apiRes = await app.get('/api/news').set('Authorization', `Bearer ${VALID_JWT}`);

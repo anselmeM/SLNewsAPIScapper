@@ -51,6 +51,11 @@ interface NewsQueryOptions {
  *         schema:
  *           type: string
  *         description: Search keyword across title and description (case-insensitive)
+ *       - in: query
+ *         name: topic
+ *         schema:
+ *           type: string
+ *         description: Canonical topic filter (e.g. politics, business); invalid values return 400
  *     responses:
  *       200:
  *         description: Paginated list of articles
@@ -66,10 +71,11 @@ interface NewsQueryOptions {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { source, limit, page, q } = req.query;
+    const { source, limit, page, q, topic } = req.query;
 
-    // /api/news supports only `q`; `category`/`from`/`to` stay ignored here.
-    const filters = parseListFilters({ q });
+    // /api/news intentionally supports only `q` and canonical `topic`;
+    // `category`/`from`/`to` stay ignored here.
+    const filters = parseListFilters({ q, topic });
     if (filters.error) {
       return res.status(400).json({ error: filters.error });
     }
@@ -108,12 +114,12 @@ router.get('/', async (req: Request, res: Response) => {
     // Authenticated data: shared caches must not serve it. `s-maxage` would only
     // apply to shared caches, which `private` excludes, so it is intentionally absent.
     res.set('Cache-Control', 'private, max-age=300');
-    // The sync consumer uses this full-text surface, not `/v1/news`, so the
-    // subject tags have to be derived here as well as there.
+    // The sync consumer uses this full-text surface, not `/v1/news`; expose
+    // the persisted subject tags with a derivation fallback for legacy rows.
     res.json(
       articles.map((article) => ({
         ...article,
-        teams: tagsForText(article.title, article.description),
+        teams: article.teams?.length ? article.teams : tagsForText(article.title, article.description),
       })),
     );
   } catch (error) {
@@ -157,7 +163,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       where: { id: articleId },
     });
 
-    if (!article) return res.status(404).json({ error: 'Article not found' });
+    if (!article || article.archivedAt) return res.status(404).json({ error: 'Article not found' });
     res.set('Cache-Control', 'private, max-age=3600');
     res.json(article);
   } catch (error) {

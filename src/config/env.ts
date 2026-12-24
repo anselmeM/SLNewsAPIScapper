@@ -18,7 +18,7 @@ export interface EnvValidationResult {
 
 export interface RuntimeEnvValidationOptions {
   /**
-   * Whether production must have a usable credential source (API_KEY or Clerk).
+   * Whether production must have a usable credential source (API_KEY or Better Auth).
    * The scrape-only worker never serves HTTP, so it passes `false`.
    */
   requireApiCredentials?: boolean;
@@ -45,6 +45,9 @@ const NUMERIC_ENV_RULES: readonly NumericEnvRule[] = [
   { name: 'VIDEO_SYNC_COOLDOWN_MS', min: 0 },
   { name: 'INGESTION_DEADLINE_MS', min: 1 },
   { name: 'FRESHNESS_MAX_AGE_MS', min: 1 },
+  { name: 'API_KEY_USAGE_RETENTION_DAYS', min: 0 },
+  { name: 'SCRAPER_REQUEST_DELAY_MS', min: 0 },
+  { name: 'SCRAPER_CONCURRENCY', min: 1 },
 ];
 
 /** Minimal logger surface for `assertRuntimeEnv` (pino-compatible, injectable). */
@@ -84,9 +87,9 @@ export function validateRuntimeEnv(
   // Only an explicit production deployment fails fast on missing credentials:
   // other environments may legitimately run without auth (health checks, local
   // poking), and the request-time auth middleware already fails closed with 500.
-  if (nodeEnv === 'production' && requireApiCredentials && isBlank(env.API_KEY) && isBlank(env.CLERK_SECRET_KEY)) {
+  if (nodeEnv === 'production' && requireApiCredentials && isBlank(env.API_KEY) && isBlank(env.BETTER_AUTH_URL)) {
     errors.push(
-      'API_KEY or CLERK_SECRET_KEY is required in production: every data route would fail closed with 500 on every request.',
+      'API_KEY or BETTER_AUTH_URL is required in production: every data route would fail closed with 500 on every request.',
     );
   }
 
@@ -108,11 +111,23 @@ export function validateRuntimeEnv(
   }
 
   // Keep `resolveCorsOrigin` as the single source of the origin value, but emit
-  // the wildcard warning here so all boot warnings share one log path/format.
+  // the fallback warning here so all boot warnings share one log path/format.
   if (nodeEnv === 'production' && isBlank(env.CORS_ORIGIN)) {
     warnings.push(
-      'CORS_ORIGIN is not set: allowing every browser origin (*) in production. Set CORS_ORIGIN to restrict cross-origin access.',
+      'CORS_ORIGIN is not set: defaulting to the Salone Daily and legacy site origins in production. Set CORS_ORIGIN to change it.',
     );
+  }
+
+  const alertWebhook = env.ALERT_WEBHOOK_URL ?? '';
+  if (!isBlank(alertWebhook)) {
+    try {
+      const protocol = new URL(alertWebhook).protocol;
+      if (protocol !== 'http:' && protocol !== 'https:') {
+        warnings.push(`ALERT_WEBHOOK_URL must use http or https (got "${protocol}"); alerts are disabled.`);
+      }
+    } catch {
+      warnings.push('ALERT_WEBHOOK_URL must be a valid http(s) URL; alerts will fail to deliver.');
+    }
   }
 
   return { errors, warnings };

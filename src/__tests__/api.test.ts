@@ -390,6 +390,7 @@ describe('Versioned API v1', () => {
       summary: 'A test article description',
       source: 'Politico SL',
       category: ['Politics'],
+      topics: [],
       url: 'https://example.com/article-1',
       published_at: '2025-01-01T00:00:00.000Z',
       // No followable subject in this headline.
@@ -400,6 +401,16 @@ describe('Versioned API v1', () => {
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ pubDateSource: { not: 'missing' } }) }),
     );
+  });
+
+  it('prefers persisted subject tags over re-deriving them per request', async () => {
+    const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
+    mockFindMany.mockResolvedValueOnce([{ ...metaOnlyArticles[0], title: 'Unrelated Headline', teams: ['team:lal'] }]);
+
+    const res = await app.get('/v1/news').set('Authorization', 'Bearer test-key-123');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0].teams).toEqual(['team:lal']);
   });
 
   it('excludes undated items on /v1 but keeps them on the legacy /api feed', async () => {
@@ -426,8 +437,32 @@ describe('Versioned API v1', () => {
     const legacyRes = await app.get('/api/news').set('Authorization', 'Bearer test-key-123');
     expect(legacyRes.status).toBe(200);
     const apiArgs = mockFindMany.mock.calls[0][0];
-    expect(apiArgs.where).toBeUndefined();
-    expect(mockCount.mock.calls[0][0].where).toBeUndefined();
+    expect(apiArgs.where).toEqual({ archivedAt: null });
+    expect(apiArgs.where.pubDateSource).toBeUndefined();
+    expect(mockCount.mock.calls[0][0].where).toEqual({ archivedAt: null });
+  });
+
+  it('excludes soft-archived rows from list/detail APIs and reports archived counts', async () => {
+    const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
+    const mockFindUnique = prisma.article.findUnique as ReturnType<typeof vi.fn>;
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+    mockFindUnique.mockResolvedValueOnce({ id: 1, title: 'Hidden', archivedAt: new Date() });
+
+    const list = await app.get('/v1/news').set('Authorization', 'Bearer test-key-123');
+    expect(list.status).toBe(200);
+    expect(mockFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) }),
+    );
+
+    const detail = await app.get('/api/news/1').set('Authorization', 'Bearer test-key-123');
+    expect(detail.status).toBe(404);
+
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+    const legacyList = await app.get('/api/news').set('Authorization', 'Bearer test-key-123');
+    expect(legacyList.status).toBe(200);
+    expect(mockFindMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) }),
+    );
   });
 
   it('never exposes full article text (link + summary model)', async () => {
@@ -600,6 +635,29 @@ describe('Versioned API v1', () => {
     expect(res.status).toBe(200);
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ category: { hasSome: ['politics', 'economy'] } }) }),
+    );
+  });
+
+  it('filters by canonical topic and rejects unknown topics', async () => {
+    const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+
+    const res = await app.get('/v1/news?topic=politics').set('Authorization', 'Bearer test-key-123');
+    expect(res.status).toBe(200);
+    expect(mockFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ topics: { hasSome: ['politics'] } }) }),
+    );
+
+    const bad = await app.get('/v1/news?topic=not-a-topic').set('Authorization', 'Bearer test-key-123');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toContain('Invalid topic');
+
+    // The legacy surface also accepts canonical topics.
+    mockFindMany.mockResolvedValueOnce(mockArticles);
+    const legacy = await app.get('/api/news?topic=politics').set('Authorization', 'Bearer test-key-123');
+    expect(legacy.status).toBe(200);
+    expect(mockFindMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ topics: { hasSome: ['politics'] } }) }),
     );
   });
 

@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { parseYouTubeAtomFeed, syncYouTubeChannel, runSierraLeoneVideoIngestion } from '../services/video-scraper.js';
 import { prisma } from '../db.js';
+import { __resetSourceHealth, sourceHealthSnapshot } from '../services/source-health.js';
 
 vi.mock('../db.js', () => ({
   prisma: {
     video: {
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({ id: 1 }),
+      update: vi.fn().mockResolvedValue({ id: 1 }),
     },
   },
 }));
@@ -90,16 +92,33 @@ function videoMocks() {
   return {
     findMany: prisma.video.findMany as Mock,
     upsert: prisma.video.upsert as Mock,
+    update: prisma.video.update as Mock,
   };
 }
+
+const EXISTING_VIDEO_SELECT = {
+  videoId: true,
+  title: true,
+  description: true,
+  thumbnailUrl: true,
+  channelId: true,
+  channelTitle: true,
+  category: true,
+  topics: true,
+  teams: true,
+  isShort: true,
+  archivedAt: true,
+};
 
 describe('video-scraper', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetSourceHealth();
     (axios.get as Mock).mockReset();
-    const { findMany, upsert } = videoMocks();
+    const { findMany, upsert, update } = videoMocks();
     findMany.mockReset().mockResolvedValue([]);
     upsert.mockReset().mockResolvedValue({ id: 1 });
+    update.mockReset().mockResolvedValue({ id: 1 });
   });
 
   describe('parseYouTubeAtomFeed', () => {
@@ -118,7 +137,23 @@ describe('video-scraper', () => {
         publishedAtSource: 'published',
         publishedAtRaw: '2026-09-01T10:00:00+00:00',
         category: ['National', 'News'],
+        isShort: false,
       });
+    });
+
+    it('detects YouTube Shorts from /shorts/ alternate links', () => {
+      const shortsFeed = `<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+          <title>Shorts Channel</title>
+          <entry>
+            <yt:videoId>shortVideo1</yt:videoId>
+            <title>Quick Clip</title>
+            <link rel="alternate" href="https://www.youtube.com/shorts/shortVideo1"/>
+            <published>2026-09-02T10:00:00+00:00</published>
+          </entry>
+        </feed>`;
+      const videos = parseYouTubeAtomFeed(shortsFeed);
+      expect(videos[0].isShort).toBe(true);
     });
 
     it('handles feeds with missing media descriptions or author tags gracefully', () => {
@@ -223,23 +258,96 @@ describe('video-scraper', () => {
       expect(videoMocks().findMany).toHaveBeenCalledTimes(1);
       expect(videoMocks().findMany).toHaveBeenCalledWith({
         where: { videoId: { in: ['3f4Y2N4w1bY'] } },
-        select: { videoId: true },
+        select: EXISTING_VIDEO_SELECT,
       });
       expect(videoMocks().upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { videoId: '3f4Y2N4w1bY' } }));
       const create = (videoMocks().upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
       expect(create.publishedAtSource).toBe('published');
       expect(create.publishedAtRaw).toBe('2026-09-01T10:00:00+00:00');
+      expect(create.topics).toEqual(['news']);
     });
 
-    it('skips existing videos found by the batched lookup', async () => {
+    it('skips existing videos found by the batched lookup when metadata is unchanged', async () => {
       vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
-      videoMocks().findMany.mockResolvedValueOnce([{ videoId: '3f4Y2N4w1bY' }]);
+      videoMocks().findMany.mockResolvedValueOnce([
+        {
+          videoId: '3f4Y2N4w1bY',
+          title: 'Freetown Port Expansion Commissioned',
+          description: 'Presidential briefing on container terminal.',
+          thumbnailUrl: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
+          channelId: 'UC6L0-X7Vb7iK2fN5iW6gZ0Q',
+          channelTitle: 'AYV News',
+          category: ['National'],
+          topics: ['news'],
+          teams: [],
+          isShort: false,
+        },
+      ]);
 
       const result = await syncYouTubeChannel(TEST_SOURCE);
 
       expect(result.ingested).toBe(0);
+      expect(result.updated).toBe(0);
       expect(result.skipped).toBe(1);
       expect(videoMocks().upsert).not.toHaveBeenCalled();
+      expect(videoMocks().update).not.toHaveBeenCalled();
+    });
+
+    it('skips a soft-archived existing video without refreshing it', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+      videoMocks().findMany.mockResolvedValueOnce([
+        {
+          videoId: '3f4Y2N4w1bY',
+          title: 'Old title',
+          description: null,
+          thumbnailUrl: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
+          channelId: 'UC6L0-X7Vb7iK2fN5iW6gZ0Q',
+          channelTitle: 'AYV News',
+          category: ['National'],
+          topics: [],
+          teams: [],
+          isShort: false,
+          archivedAt: new Date('2026-12-01T00:00:00.000Z'),
+        },
+      ]);
+
+      const result = await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(result).toMatchObject({ ingested: 0, updated: 0, skipped: 1, errors: 0 });
+      expect(videoMocks().update).not.toHaveBeenCalled();
+      expect(videoMocks().upsert).not.toHaveBeenCalled();
+    });
+
+    it('refreshes metadata and subject tags for existing videos when the feed changes', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+      videoMocks().findMany.mockResolvedValueOnce([
+        {
+          videoId: '3f4Y2N4w1bY',
+          title: 'Old title',
+          description: null,
+          thumbnailUrl: 'https://i.ytimg.com/vi/3f4Y2N4w1bY/hqdefault.jpg',
+          channelId: 'UC6L0-X7Vb7iK2fN5iW6gZ0Q',
+          channelTitle: 'AYV News',
+          category: ['National'],
+          topics: [],
+          teams: ['team:lal'],
+          isShort: false,
+        },
+      ]);
+
+      const result = await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(result).toMatchObject({ ingested: 0, updated: 1, skipped: 0, errors: 0 });
+      expect(videoMocks().upsert).not.toHaveBeenCalled();
+      expect(videoMocks().update).toHaveBeenCalledWith({
+        where: { videoId: '3f4Y2N4w1bY' },
+        data: expect.objectContaining({
+          title: 'Freetown Port Expansion Commissioned',
+          description: 'Presidential briefing on container terminal.',
+          topics: ['news'],
+          teams: [],
+        }),
+      });
     });
 
     it('uses one findMany for a multi-video channel and upserts each new video', async () => {
@@ -252,7 +360,7 @@ describe('video-scraper', () => {
       expect(videoMocks().findMany).toHaveBeenCalledTimes(1);
       expect(videoMocks().findMany).toHaveBeenCalledWith({
         where: { videoId: { in: ['videoOne111', 'videoTwo222'] } },
-        select: { videoId: true },
+        select: EXISTING_VIDEO_SELECT,
       });
       expect(videoMocks().upsert).toHaveBeenCalledTimes(2);
     });
@@ -264,6 +372,24 @@ describe('video-scraper', () => {
 
       expect(result.errors).toBe(1);
       expect(result.ingested).toBe(0);
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({
+          source: 'Failing Channel',
+          kind: 'video',
+          failures: 1,
+          lastError: expect.any(String),
+        }),
+      );
+    });
+
+    it('records successful video channels separately from news sources', async () => {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: SAMPLE_ATOM_FEED });
+
+      await syncYouTubeChannel(TEST_SOURCE);
+
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({ source: 'AYV News Sierra Leone', kind: 'video', failures: 0 }),
+      );
     });
   });
 
@@ -275,6 +401,32 @@ describe('video-scraper', () => {
 
       expect(stats.totalIngested).toBeGreaterThanOrEqual(1);
       expect(stats.totalErrors).toBe(0);
+      expect(stats.channelsAttempted).toBe(8);
+      expect(stats.channelsSucceeded).toBe(8);
+      expect(stats.channelsFailed).toBe(0);
+      expect(stats.channelsSkipped).toBe(0);
+    });
+
+    it('honours persisted video-source backoff and skips backed-off channels', async () => {
+      const { recordSourceFailure } = await import('../services/source-health.js');
+      const backedOffChannelId = 'UCAAeZ5UM1LURZSWPGhteWpw';
+      recordSourceFailure('AYV Media Empire', new Error('temporary outage'), Date.now(), 'video');
+      vi.mocked(axios.get).mockResolvedValue({ data: SAMPLE_ATOM_FEED });
+
+      const stats = await runSierraLeoneVideoIngestion();
+
+      const calledUrls = vi.mocked(axios.get).mock.calls.map(([url]) => String(url));
+      expect(calledUrls).toHaveLength(7);
+      expect(calledUrls).not.toContain(`https://www.youtube.com/feeds/videos.xml?channel_id=${backedOffChannelId}`);
+      expect(stats).toMatchObject({
+        channelsAttempted: 7,
+        channelsBackedOff: 1,
+        channelsSucceeded: 7,
+        channelsFailed: 0,
+      });
+      expect(sourceHealthSnapshot()).toContainEqual(
+        expect.objectContaining({ source: 'AYV Media Empire', kind: 'video', failures: 1 }),
+      );
     });
 
     it('skips all channels when the deadline has already passed', async () => {
@@ -284,7 +436,17 @@ describe('video-scraper', () => {
 
       expect(axios.get).not.toHaveBeenCalled();
       expect(videoMocks().findMany).not.toHaveBeenCalled();
-      expect(stats).toEqual({ totalIngested: 0, totalSkipped: 0, totalErrors: 0 });
+      expect(stats).toEqual({
+        totalIngested: 0,
+        totalUpdated: 0,
+        totalSkipped: 0,
+        totalErrors: 0,
+        channelsAttempted: 0,
+        channelsSucceeded: 0,
+        channelsFailed: 0,
+        channelsSkipped: 8,
+        channelsBackedOff: 0,
+      });
     });
   });
 });

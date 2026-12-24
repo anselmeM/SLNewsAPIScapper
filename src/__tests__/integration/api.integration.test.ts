@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
+import { topicsForCategories } from '../../config/taxonomy.js';
 
 /**
  * Real-Postgres integration suite (P2-9).
@@ -22,9 +23,9 @@ const describeIf = hasDatabase ? describe : describe.skip;
 // static key can exercise both API surfaces.
 process.env.NODE_ENV = 'test';
 process.env.API_KEY ??= 'integration-test-key';
-delete process.env.CLERK_SECRET_KEY;
+delete process.env.BETTER_AUTH_URL;
 delete process.env.STATIC_KEY_SCOPES;
-delete process.env.CLERK_SCOPES;
+delete process.env.BETTER_AUTH_SCOPES;
 
 const API_KEY = process.env.API_KEY;
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
@@ -96,6 +97,7 @@ async function insertArticle(seed: ArticleSeed): Promise<number> {
       author: 'Integration Author',
       description: seed.description === undefined ? `${seed.title} summary` : seed.description,
       category: seed.category ?? ['Politics'],
+      topics: topicsForCategories(seed.category ?? ['Politics']),
       imageUrl: null,
       paragraphs: seed.paragraphs ?? ['Integration paragraph one.', 'Integration paragraph two.'],
       pubDate: seed.pubDate,
@@ -131,6 +133,7 @@ async function insertVideo(seed: VideoSeed): Promise<number> {
       channelTitle: seed.channelTitle,
       publishedAt: seed.publishedAt,
       category: seed.category ?? ['National'],
+      topics: topicsForCategories(seed.category ?? ['National']),
       publishedAtSource: seed.publishedAtSource ?? 'published',
     },
     select: { id: true },
@@ -281,7 +284,7 @@ describeIf('real-Postgres API integration', () => {
       SELECT table_name, column_name, data_type
       FROM information_schema.columns
       WHERE table_schema = 'public'
-        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage')
+        AND table_name IN ('Article', 'Video', 'ApiKey', 'ApiKeyUsage', 'runtime_state')
     `;
     const columnNames = new Set(columns.map((column) => `${column.table_name}.${column.column_name}`));
     for (const expected of [
@@ -292,6 +295,18 @@ describeIf('real-Postgres API integration', () => {
       'Video.publishedAtSource',
       'ApiKey.keyHash',
       'ApiKeyUsage.requests',
+      'Article.topics',
+      'Article.teams',
+      'Article.archivedAt',
+      'Article.archiveReason',
+      'Video.topics',
+      'Video.teams',
+      'Video.isShort',
+      'Video.archivedAt',
+      'Video.archiveReason',
+      'runtime_state.key',
+      'runtime_state.value',
+      'runtime_state.updated_at',
     ]) {
       expect(columnNames.has(expected)).toBe(true);
     }
@@ -304,7 +319,7 @@ describeIf('real-Postgres API integration', () => {
       FROM "_prisma_migrations"
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     `;
-    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(4);
+    expect(migrations[0]?.count ?? 0).toBeGreaterThanOrEqual(8);
   });
 
   beforeEach(async () => {
@@ -314,6 +329,7 @@ describeIf('real-Postgres API integration', () => {
     await prisma.apiKey.deleteMany();
     await prisma.article.deleteMany();
     await prisma.video.deleteMany();
+    await prisma.runtimeState.deleteMany({ where: { key: { in: ['ingestion_lease', 'integration_runtime_check'] } } });
     seeded = await seedData();
   });
 
@@ -425,6 +441,29 @@ describeIf('real-Postgres API integration', () => {
     expect(sortIds(dataIds(combined))).toEqual(portIds);
   });
 
+  it('/v1/news and /v1/videos filter by canonical topic and reject invalid topics', async () => {
+    const business = await api().get('/v1/news?topic=business').set(AUTH);
+    expect(business.status).toBe(200);
+    expect(sortIds(dataIds(business))).toEqual(
+      sortIds([seeded.articles.portA, seeded.articles.portB, seeded.articles.portC]),
+    );
+
+    const invalid = await api().get('/v1/news?topic=not-a-topic').set(AUTH);
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error).toContain('Invalid topic');
+
+    const newsVideos = await api().get('/v1/videos?topic=news').set(AUTH);
+    expect(newsVideos.status).toBe(200);
+    expect(sortIds(dataIds(newsVideos))).toEqual(sortIds([seeded.videos.ayv, seeded.videos.slbc, seeded.videos.old]));
+
+    // Legacy /api/news accepts the same canonical topic filter.
+    const legacy = await api().get('/api/news?topic=business&limit=100').set(AUTH);
+    expect(legacy.status).toBe(200);
+    expect(sortIds(dataIds({ body: { data: legacy.body } }))).toEqual(
+      sortIds([seeded.articles.portA, seeded.articles.portB, seeded.articles.portC]),
+    );
+  });
+
   it('/v1/videos applies channel/date filters and excludes missing-date rows', async () => {
     const all = await api().get('/v1/videos?page_size=100').set(AUTH);
     expect(all.status).toBe(200);
@@ -506,6 +545,78 @@ describeIf('real-Postgres API integration', () => {
     // Rows were just created, so the default 2h freshness window is not stale.
     expect(res.body.freshness.articles.stale).toBe(false);
     expect(res.body.freshness.videos.stale).toBe(false);
+  });
+
+  it('soft-archives content from all APIs and restores it', async () => {
+    const { archiveContent, restoreContent } = await import('../../services/content-archive.js');
+    const target = seeded.articles.portA;
+
+    const archived = await archiveContent('article', target, 'integration takedown');
+    expect(archived.changed).toBe(true);
+
+    const v1 = await api().get('/v1/news?page_size=100').set(AUTH);
+    expect(v1.status).toBe(200);
+    expect(dataIds(v1)).not.toContain(target);
+
+    const legacy = await api().get('/api/news?limit=100').set(AUTH);
+    expect(legacy.status).toBe(200);
+    expect((legacy.body as Array<{ id: number }>).map((row) => row.id)).not.toContain(target);
+
+    const detail = await api().get(`/api/news/${target}`).set(AUTH);
+    expect(detail.status).toBe(404);
+
+    const stats = await api().get('/api/stats').set(AUTH);
+    expect(stats.status).toBe(200);
+    expect(stats.body.articles.archived).toBe(1);
+    expect(stats.body.articles.total).toBe(5);
+
+    const videoArchive = await archiveContent('video', seeded.videos.ayv, 'video takedown');
+    expect(videoArchive.changed).toBe(true);
+    const v1Videos = await api().get('/v1/videos?page_size=100').set(AUTH);
+    expect(dataIds(v1Videos)).not.toContain(seeded.videos.ayv);
+    const videoDetail = await api().get(`/api/videos/${seeded.videos.ayv}`).set(AUTH);
+    expect(videoDetail.status).toBe(404);
+
+    await restoreContent('article', target);
+    await restoreContent('video', seeded.videos.ayv);
+    const restored = await api().get('/v1/news?page_size=100').set(AUTH);
+    expect(dataIds(restored)).toContain(target);
+  });
+
+  it('enforces the cross-process ingestion lease atomically and expires stale leases', async () => {
+    const { acquireIngestionLease, releaseIngestionLease } = await import('../../services/ingestion/run-lease.js');
+    const now = Date.now();
+    const first = await acquireIngestionLease(60_000, now);
+    expect(first).not.toBeNull();
+    if (!first) return;
+    try {
+      // A concurrent process cannot take an unexpired lease.
+      await expect(acquireIngestionLease(60_000, now + 1_000)).resolves.toBeNull();
+      // Once expired, the next process can take it.
+      const stolen = await acquireIngestionLease(60_000, now + 60_001);
+      expect(stolen).not.toBeNull();
+      if (!stolen) return;
+      // The old owner's release must not delete the new owner's lease.
+      await releaseIngestionLease(first);
+      await expect(acquireIngestionLease(60_000, now + 60_002)).resolves.toBeNull();
+      await releaseIngestionLease(stolen);
+
+      const afterRelease = await acquireIngestionLease(30_000, now + 60_003);
+      expect(afterRelease).not.toBeNull();
+      if (afterRelease) await releaseIngestionLease(afterRelease);
+    } finally {
+      await releaseIngestionLease(first);
+    }
+  });
+
+  it('persists runtime state snapshots through the Prisma model', async () => {
+    const { getRuntimeState, putRuntimeState } = await import('../../services/runtime-state.js');
+    try {
+      await putRuntimeState('integration_runtime_check', { ok: true, count: 2 });
+      await expect(getRuntimeState('integration_runtime_check')).resolves.toEqual({ ok: true, count: 2 });
+    } finally {
+      await prisma.runtimeState.deleteMany({ where: { key: 'integration_runtime_check' } });
+    }
   });
 
   it('enforces Article.link uniqueness through upsert (real unique index)', async () => {

@@ -15,6 +15,12 @@ vi.mock('../db.js', () => ({
     video: {
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({ id: 1 }),
+      update: vi.fn().mockResolvedValue({ id: 1 }),
+    },
+    apiKeyUsage: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    runtimeState: {
+      upsert: vi.fn().mockResolvedValue({}),
+      findUnique: vi.fn().mockResolvedValue(null),
     },
     $executeRawUnsafe: vi.fn().mockResolvedValue(0),
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
@@ -34,6 +40,7 @@ vi.mock('../logger.js', () => ({
 vi.mock('axios', () => ({
   default: {
     get: vi.fn(),
+    post: vi.fn(),
   },
 }));
 
@@ -45,6 +52,8 @@ const FEED_URLS = [
   'https://thecalabashnewspaper.com/feed',
   'https://ayvnews.com/feed',
   'https://cocorioko.net/feed',
+  'https://footballsierraleone.com/feed/',
+  'https://moped.gov.sl/feed/',
 ];
 const TELEGRAPH_SITEMAP_PAGE = (page: number) =>
   `https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-${page}.xml`;
@@ -64,9 +73,14 @@ type Mock = ReturnType<typeof vi.fn>;
 const EXISTING_ARTICLE_SELECT = {
   id: true,
   link: true,
+  title: true,
   imageUrl: true,
   description: true,
   category: true,
+  topics: true,
+  teams: true,
+  createdAt: true,
+  archivedAt: true,
   source: true,
   paragraphs: true,
   contentSource: true,
@@ -75,7 +89,7 @@ const EXISTING_ARTICLE_SELECT = {
 
 /** The bounded repair sweep query. */
 const REPAIR_SWEEP_QUERY = {
-  where: { contentSource: { in: ['empty', 'summary'] }, contentAttempts: { lt: 3 } },
+  where: { contentSource: { in: ['empty', 'summary'] }, contentAttempts: { lt: 3 }, archivedAt: null },
   orderBy: { createdAt: 'asc' },
   take: 5,
   select: { id: true, link: true, source: true },
@@ -135,13 +149,16 @@ function baseRoutes(feeds: Partial<Record<string, TestFeedItem[]>> = {}) {
   };
 }
 
-function mockHttp(handler: (url: string) => string | Error | undefined) {
+type MockHttpResult = string | Error | { data?: string; status?: number; headers?: Record<string, string> };
+
+function mockHttp(handler: (url: string) => MockHttpResult | undefined) {
   const axiosGet = axios.get as Mock;
   axiosGet.mockImplementation(async (url: string) => {
     const result = handler(String(url));
     if (result === undefined) throw new Error(`Unexpected HTTP request: ${url}`);
     if (result instanceof Error) throw result;
-    return { data: result, status: 200, headers: {} };
+    if (typeof result === 'string') return { data: result, status: 200, headers: {} };
+    return { data: result.data ?? '', status: result.status ?? 200, headers: result.headers ?? {} };
   });
 }
 
@@ -157,9 +174,14 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
   return {
     id: 1,
     link: `${ARTICLE_PREFIX}1`,
+    title: 'Existing Article',
     imageUrl: 'https://example.com/existing.jpg',
     description: 'Existing description',
     category: ['News'],
+    topics: ['news'],
+    teams: [],
+    createdAt: new Date('2020-01-01T00:00:00.000Z'),
+    archivedAt: null,
     source: 'The Sierra Leone Telegraph',
     paragraphs: ['Existing body paragraph.'],
     contentSource: 'page',
@@ -168,15 +190,17 @@ function existingRow(overrides: Partial<Record<string, unknown>> = {}): Record<s
   };
 }
 
-/** findMany implementation: source batch -> rows, sitemap links -> known, sweep -> candidates. */
+/** findMany implementation: recent stories, source batch, sitemap links, or repair sweep. */
 function findManyRouting(options: {
   rows?: (links: string[]) => Record<string, unknown>[];
   knownLinks?: string[];
+  recentStories?: Array<{ link: string; title: string }>;
   repairCandidates?: Array<{ id: number; link: string; source: string }>;
 }) {
   return (args: {
-    where?: { link?: { in?: string[] }; source?: string; contentSource?: unknown };
+    where?: { link?: { in?: string[] }; source?: string; contentSource?: unknown; createdAt?: unknown };
   }): Promise<unknown[]> => {
+    if (args.where?.createdAt) return Promise.resolve(options.recentStories ?? []);
     if (args.where?.contentSource) return Promise.resolve(options.repairCandidates ?? []);
     if (args.where?.source) return Promise.resolve((options.knownLinks ?? []).map((link) => ({ link })));
     const links = args.where?.link?.in ?? [];
@@ -196,10 +220,25 @@ async function articleMocks() {
   };
 }
 
+/** The ingestion cache document the run persisted to runtime_state. */
+async function savedIngestionCache(): Promise<{
+  validators: Record<string, { etag: string | null; lastModified: string | null }>;
+  sitemaps: Record<string, { archive_page: number; archive_complete: boolean }>;
+}> {
+  const { prisma } = await import('../db.js');
+  const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+  const cacheCall = runtimeUpsert.mock.calls.find(
+    ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+  );
+  expect(cacheCall).toBeDefined();
+  return (cacheCall as [{ create: { value: never } }])[0].create.value;
+}
+
 beforeEach(async () => {
   vi.restoreAllMocks();
   __resetSourceHealth();
   (axios.get as Mock).mockReset();
+  (axios.post as Mock).mockReset().mockResolvedValue({ status: 204 });
 
   const mocks = await articleMocks();
   mocks.findMany.mockReset().mockResolvedValue([]);
@@ -208,6 +247,14 @@ beforeEach(async () => {
   mocks.upsert.mockReset().mockResolvedValue({ id: 1 });
   mocks.videoFindMany.mockReset().mockResolvedValue([]);
   mocks.videoUpsert.mockReset().mockResolvedValue({ id: 1 });
+  const { prisma } = await import('../db.js');
+  (prisma.runtimeState.findUnique as Mock).mockReset().mockResolvedValue(null);
+  (prisma.runtimeState.upsert as Mock).mockReset().mockResolvedValue({});
+  (prisma.$queryRawUnsafe as unknown as Mock)
+    .mockReset()
+    .mockImplementation(async (sql: string) =>
+      typeof sql === 'string' && sql.includes('INSERT INTO "runtime_state"') ? [{ key: 'ingestion_lease' }] : [],
+    );
 });
 
 describe('runSierraLeoneIngestion', () => {
@@ -245,6 +292,7 @@ describe('runSierraLeoneIngestion', () => {
         imageUrl: 'https://example.com/thumb.jpg',
         description: 'Feed body paragraph.',
         category: ['Politics'],
+        topics: ['politics'],
       },
     });
     expect(upsert).not.toHaveBeenCalled();
@@ -276,6 +324,7 @@ describe('runSierraLeoneIngestion', () => {
       imageUrl: 'https://example.com/existing.jpg',
       description: 'Existing description',
       category: ['Old Category'],
+      topics: ['other'],
     });
     findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
 
@@ -285,6 +334,119 @@ describe('runSierraLeoneIngestion', () => {
     expect(update).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
     expect(articlePageCalls()).toHaveLength(0);
+  });
+
+  it('does not mutate or resurrect a soft-archived existing article', async () => {
+    const link = `${ARTICLE_PREFIX}archived`;
+    mockHttp((url) => {
+      if (url === link)
+        return '<html><body><div class="entry-content"><p>New page body paragraph.</p></div></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Changed Headline About Leone Stars',
+            content: '<p>Changed feed body paragraph long enough to refresh.</p>',
+          },
+        ],
+      })(url);
+    });
+
+    const { findMany, update, upsert } = await articleMocks();
+    const row = existingRow({
+      id: 80,
+      link,
+      title: 'Old title',
+      description: null,
+      imageUrl: null,
+      category: ['News'],
+      paragraphs: [],
+      contentSource: 'empty',
+      createdAt: new Date(),
+      archivedAt: new Date(),
+    });
+    findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(articlePageCalls()).toHaveLength(0);
+  });
+
+  it('refreshes recent existing rows when headline, summary or feed body changes', async () => {
+    const link = `${ARTICLE_PREFIX}refresh`;
+    const feedParagraph = 'Expanded feed body paragraph that differs from the stored body.';
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Leone Stars Corrected Headline',
+            content: `<p>${feedParagraph}</p>`,
+            categories: ['Politics'],
+          },
+        ],
+      })(url);
+    });
+
+    const { findMany, update, upsert } = await articleMocks();
+    const row = existingRow({
+      id: 70,
+      link,
+      title: 'Original Headline',
+      description: 'Old summary',
+      category: ['Politics'],
+      topics: ['politics'],
+      paragraphs: [],
+      contentSource: 'feed',
+      createdAt: new Date(),
+    });
+    findMany.mockImplementation(findManyRouting({ rows: (links) => (links.includes(link) ? [row] : []) }));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 70 },
+      data: expect.objectContaining({
+        title: 'Leone Stars Corrected Headline',
+        description: feedParagraph,
+        paragraphs: [feedParagraph],
+        contentSource: 'feed',
+        contentAttempts: 0,
+        teams: ['team:leone-stars'],
+        lastContentAttemptAt: expect.any(Date),
+      }),
+    });
+  });
+
+  it('stores derived subject tags on newly ingested articles', async () => {
+    const link = `${ARTICLE_PREFIX}leone-stars`;
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({
+        [FEED_URLS[0]]: [
+          {
+            link,
+            title: 'Leone Stars Win Opening AFCON Qualifier',
+            content: '<p>Match report paragraph long enough to be stored as content.</p>',
+            categories: ['Sports'],
+          },
+        ],
+      })(url);
+    });
+
+    const { upsert } = await articleMocks();
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.teams).toEqual(['league:afcon', 'team:leone-stars']);
+    expect(create.topics).toEqual(['sports']);
   });
 
   it('caps article-page image fetches at 10 across all feeds in one run', async () => {
@@ -370,7 +532,7 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
-    // 84 candidates in one run (12 items x 7 feeds), but only 10 page fetches.
+    // 108 candidates in one run (12 items x 9 feeds), but only 10 page fetches.
     expect(articlePageCalls()).toHaveLength(10);
     // One batch per source; no per-item findUnique.
     const batchCalls = findMany.mock.calls.filter(([args]) => {
@@ -428,12 +590,14 @@ describe('runSierraLeoneIngestion', () => {
 
     // Feed image wins over the page og:image; page paragraph wins over feed HTML.
     expect(createA?.imageUrl).toBe('https://example.com/feed-image.jpg');
+    expect(createA?.topics).toEqual(['politics']);
     expect(createA?.paragraphs).toEqual(['Page paragraph A.']);
     expect(createA?.contentSource).toBe('page');
     expect(createA?.contentAttempts).toBe(0);
     expect(createA?.lastContentAttemptAt).toBeNull();
     // No feed image -> page og:image; no selector paragraphs -> feed HTML fallback.
     expect(createB?.imageUrl).toBeNull();
+    expect(createB?.topics).toEqual(['news']);
     expect(createB?.paragraphs).toEqual([feedParagraphB]);
     expect(createB?.contentSource).toBe('feed');
     expect(createB?.contentAttempts).toBe(0);
@@ -457,7 +621,7 @@ describe('runSierraLeoneIngestion', () => {
 
     const { upsert } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toBeUndefined();
+    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toMatchObject({ status: 'ok' });
 
     expect(upsert).toHaveBeenCalledTimes(1);
     const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
@@ -642,7 +806,58 @@ describe('runSierraLeoneIngestion', () => {
     expect(create.pubDate).toEqual(new Date('2026-09-01T10:00:00Z'));
   });
 
-  it('stops the sitemap walk after two consecutive fully-known pages', async () => {
+  it('remembers a sitemap validator only after the page was fully ingested', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return { data: sitemapXml([SITEMAP_STORY]), headers: { etag: '"sm-ok"' } };
+      if (url === SITEMAP_STORY)
+        return '<html><head><meta property="og:title" content="Sitemap Story"></head><body><div class="entry-content"><p>A sitemap story paragraph that is comfortably longer than forty characters.</p></div></body></html>';
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const saved = await savedIngestionCache();
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toEqual({ etag: '"sm-ok"', lastModified: null });
+  });
+
+  it('does not remember a sitemap validator when an item failed', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1))
+        return { data: sitemapXml([SITEMAP_STORY]), headers: { etag: '"sm-bad"' } };
+      if (url === SITEMAP_STORY) return httpError(500);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    // A stored validator would turn the next run into a 304 and the failed
+    // story would never be retried.
+    const saved = await savedIngestionCache();
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toBeUndefined();
+  });
+
+  it('stores null for a sitemap og:image that fails the safety probe', async () => {
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([SITEMAP_STORY]);
+      if (url === SITEMAP_STORY)
+        return '<html><head><meta property="og:title" content="Sitemap Story"><meta property="og:image" content="http://169.254.169.254/latest/meta-data.jpg"></head><body><div class="entry-content"><p>A sitemap story paragraph that is comfortably longer than forty characters.</p></div></body></html>';
+      return baseRoutes({})(url);
+    });
+    const { upsert } = await articleMocks();
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ imageUrl: null }),
+      }),
+    );
+  });
+
+  it('stops the recent sitemap walk after two known pages and resumes archive at the next page', async () => {
     const known = ['a', 'b', 'c', 'd'].map((slug) => `${ARTICLE_PREFIX}${slug}`);
     mockHttp((url) => {
       if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([known[0], known[1]]);
@@ -657,10 +872,12 @@ describe('runSierraLeoneIngestion', () => {
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
     await runSierraLeoneIngestion({ skipImageBackfill: true });
 
-    // Pages 1 and 2 are fully known -> stop before touching page 3.
+    // Pages 1 and 2 are fully known so the recent walk converges; the archive
+    // cursor then inspects the next untouched page (3) once.
     expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(1))).toHaveLength(1);
     expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(2))).toHaveLength(1);
-    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(3));
+    expect(httpCalls().filter((url) => url === TELEGRAPH_SITEMAP_PAGE(3))).toHaveLength(1);
+    // The unknown archive article fetch fails in this fixture, so nothing is created.
     expect(upsert).not.toHaveBeenCalled();
   });
 
@@ -708,12 +925,23 @@ describe('runSierraLeoneIngestion', () => {
 
     const { findMany, findUnique, videoFindMany } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await runSierraLeoneIngestion({ deadlineAt: Date.now() - 1000, skipImageBackfill: true });
+    const summary = await runSierraLeoneIngestion({ deadlineAt: Date.now() - 1000, skipImageBackfill: true });
 
     expect(axios.get).not.toHaveBeenCalled();
     expect(findMany).not.toHaveBeenCalled();
     expect(findUnique).not.toHaveBeenCalled();
     expect(videoFindMany).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({
+      status: 'partial',
+      deadline_reached: true,
+      phases: {
+        feeds: { status: 'skipped', attempted: 0 },
+        repairs: { status: 'skipped' },
+        images: { status: 'skipped' },
+        sitemap: { status: 'skipped' },
+        videos: { status: 'skipped' },
+      },
+    });
   });
 
   it('retries a failing feed through the HTTP path before parsing it', async () => {
@@ -737,13 +965,420 @@ describe('runSierraLeoneIngestion', () => {
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves when a feed fails', async () => {
+  it('reports a partial run when every feed fails but video channels still succeed', async () => {
     mockHttp((url) => (FEED_URLS.includes(url) ? new Error('network error') : baseRoutes({})(url)));
 
     const { upsert } = await articleMocks();
     const { runSierraLeoneIngestion } = await import('../services/scraper.js');
-    await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).resolves.toBeUndefined();
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+    expect(summary.status).toBe('partial');
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, succeeded: 0, failed: 9 });
+    expect(summary.phases.videos).toMatchObject({ channels_attempted: 8, channels_succeeded: 8, channels_failed: 0 });
     expect(upsert).not.toHaveBeenCalled();
+
+    // The failed feed's health snapshot is still persisted for the next run.
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    expect(runtimeUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { key: 'source_health' },
+        create: expect.objectContaining({ key: 'source_health' }),
+      }),
+    );
+    const persisted = runtimeUpsert.mock.calls[0][0] as {
+      create: { value: { sources: Array<{ source: string; failures: number }> } };
+    };
+    expect(persisted.create.value.sources).toContainEqual(
+      expect.objectContaining({ source: 'The Sierra Leone Telegraph', kind: 'news', failures: 1 }),
+    );
+  });
+
+  it('marks the run failed and persists it when no configured source succeeds', async () => {
+    mockHttp((url) => {
+      if (FEED_URLS.includes(url) || url.startsWith(YOUTUBE_FEED_PREFIX)) return httpError(503);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('failed');
+    expect(summary.phases.feeds).toMatchObject({ status: 'partial', attempted: 9, failed: 9 });
+    expect(summary.phases.videos).toMatchObject({
+      channels_attempted: 8,
+      channels_succeeded: 0,
+      channels_failed: 8,
+    });
+
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const runCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_last_run',
+    );
+    expect(runCall?.[0]).toEqual(
+      expect.objectContaining({
+        where: { key: 'ingestion_last_run' },
+        create: expect.objectContaining({
+          key: 'ingestion_last_run',
+          value: expect.objectContaining({ status: 'failed' }),
+        }),
+      }),
+    );
+  });
+
+  it('notifies the alert webhook when a phase fails fatally', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    (prisma.article.findMany as Mock).mockRejectedValueOnce(new Error('database exploded'));
+    process.env.ALERT_WEBHOOK_URL = 'https://hooks.example.test/ingest';
+    try {
+      const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+      await expect(runSierraLeoneIngestion({ skipImageBackfill: true })).rejects.toThrow('database exploded');
+
+      // The summary is persisted first and the webhook hears about it before
+      // the error leaves the process.
+      expect(axios.post as Mock).toHaveBeenCalledWith(
+        'https://hooks.example.test/ingest',
+        expect.objectContaining({ text: expect.stringContaining('SLNews ingestion failed') }),
+        { timeout: 5000 },
+      );
+    } finally {
+      delete process.env.ALERT_WEBHOOK_URL;
+    }
+  });
+
+  it('skips the run when another process holds the ingestion lease', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    const queryRawUnsafe = prisma.$queryRawUnsafe as unknown as Mock;
+    queryRawUnsafe.mockResolvedValueOnce([]);
+    const { findMany } = await articleMocks();
+    findMany.mockClear();
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary).toMatchObject({
+      status: 'skipped',
+      deadline_reached: false,
+      phases: { feeds: { status: 'skipped', attempted: 0 }, videos: { status: 'skipped' } },
+    });
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
+    // A skipped run must not overwrite the last real run summary or source health.
+    expect(prisma.runtimeState.upsert).not.toHaveBeenCalled();
+    // Only the failed acquire attempt ran; no release for a lease we do not own.
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(String(queryRawUnsafe.mock.calls[0][0])).toContain('ON CONFLICT');
+  });
+
+  it('runs video ingestion before article feeds so archive work cannot starve it', async () => {
+    mockHttp(baseRoutes({}));
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const calls = httpCalls();
+    const firstFeedIndex = calls.findIndex((url) => FEED_URLS.includes(url));
+    const videoCalls = calls.filter((url) => url.startsWith(YOUTUBE_FEED_PREFIX));
+    expect(videoCalls).toHaveLength(8);
+    expect(firstFeedIndex).toBeGreaterThan(0);
+    expect(calls.slice(0, videoCalls.length).every((url) => url.startsWith(YOUTUBE_FEED_PREFIX))).toBe(true);
+    expect(summary.phases.videos.status).toBe('ok');
+  });
+
+  it('acquires and releases the ingestion lease around a run', async () => {
+    mockHttp(baseRoutes({}));
+    const { prisma } = await import('../db.js');
+    const queryRawUnsafe = prisma.$queryRawUnsafe as unknown as Mock;
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('ok');
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(2);
+    expect(String(queryRawUnsafe.mock.calls[0][0])).toContain('INSERT INTO "runtime_state"');
+    expect(queryRawUnsafe.mock.calls[0][1]).toBe('ingestion_lease');
+    const lease = JSON.parse(String(queryRawUnsafe.mock.calls[0][2])) as {
+      owner: string;
+      acquired_at: string;
+      expires_at: number;
+    };
+    expect(lease.owner).toMatch(/^[0-9a-f-]{36}$/);
+    expect(lease.expires_at).toBeGreaterThan(Date.now() + 45 * 60 * 1000);
+    expect(String(queryRawUnsafe.mock.calls[1][0])).toContain('DELETE FROM "runtime_state"');
+    expect(queryRawUnsafe.mock.calls[1][1]).toBe('ingestion_lease');
+    expect(queryRawUnsafe.mock.calls[1][2]).toBe(lease.owner);
+  });
+
+  it('returns a phase-by-phase summary and persists it with the run', async () => {
+    const link = `${ARTICLE_PREFIX}99`;
+    mockHttp((url) => {
+      if (url === link) return '<html><head></head><body></body></html>';
+      return baseRoutes({ [FEED_URLS[0]]: [{ link, title: 'Summary Article' }] })(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(summary.status).toBe('ok');
+    expect(summary.deadline_reached).toBe(false);
+    expect(summary.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(summary.phases.feeds).toMatchObject({
+      status: 'ok',
+      attempted: 9,
+      succeeded: 9,
+      failed: 0,
+      skipped: 0,
+      created: 1,
+      updated: 0,
+      failed_items: 0,
+    });
+    expect(summary.phases.repairs).toMatchObject({ status: 'skipped', attempted: 0, repaired: 0 });
+    expect(summary.phases.images).toEqual({
+      status: 'skipped',
+      duration_ms: 0,
+      filled: 0,
+      revalidated: 0,
+      missing_remaining: 0,
+    });
+    expect(summary.phases.sitemap.status).toBe('ok');
+    expect(summary.phases.videos).toMatchObject({
+      channels_attempted: 8,
+      channels_succeeded: 8,
+      channels_failed: 0,
+      channels_skipped: 0,
+    });
+
+    const { prisma } = await import('../db.js');
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const runCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_last_run',
+    );
+    expect(runCall).toBeDefined();
+    const persistedRun = (runCall as [{ create: { value: { status: string } } }])[0];
+    expect(persistedRun.create.value.status).toBe('ok');
+  });
+
+  it('skips sitemap stories that duplicate a recent story from another source', async () => {
+    const sitemapDup = `${ARTICLE_PREFIX}sitemap-dup`;
+    const pageHtml = `<html><head><meta property="og:title" content="Leone Stars Win Big Match"></head>
+      <body><div class="entry-content"><p>A body paragraph long enough to count.</p></div></body></html>`;
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([sitemapDup]);
+      if (url === sitemapDup) return pageHtml;
+      return baseRoutes({})(url);
+    });
+
+    const { findMany, upsert } = await articleMocks();
+    findMany.mockImplementation(
+      findManyRouting({
+        recentStories: [{ link: `${ARTICLE_PREFIX}other-source`, title: 'Leone Stars Win Big Match' }],
+      }),
+    );
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(summary.phases.sitemap.ingested).toBe(0);
+  });
+
+  it('sends conditional feed headers and skips parsing on 304', async () => {
+    const { prisma } = await import('../db.js');
+    const findUnique = prisma.runtimeState.findUnique as Mock;
+    findUnique.mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache'
+        ? Promise.resolve({
+            value: {
+              validators: {
+                [FEED_URLS[0]]: { etag: '"feed-v1"', lastModified: 'Wed, 21 Oct 2026 07:28:00 GMT' },
+              },
+              sitemaps: {},
+            },
+          })
+        : Promise.resolve(null),
+    );
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) return { status: 304, data: '' };
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const feedCall = (axios.get as Mock).mock.calls.find(([url]) => url === FEED_URLS[0]);
+    expect(feedCall?.[1]).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'If-None-Match': '"feed-v1"',
+          'If-Modified-Since': 'Wed, 21 Oct 2026 07:28:00 GMT',
+        }),
+      }),
+    );
+    expect(summary.phases.feeds).toMatchObject({
+      status: 'ok',
+      attempted: 9,
+      succeeded: 9,
+      failed: 0,
+      not_modified: 1,
+      created: 0,
+    });
+  });
+
+  it('remembers feed validators returned by a 200 response', async () => {
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) {
+        return { data: rssXml([]), headers: { etag: '"feed-v2"', 'last-modified': 'Thu, 22 Oct 2026 00:00:00 GMT' } };
+      }
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toEqual({
+      etag: '"feed-v2"',
+      lastModified: 'Thu, 22 Oct 2026 00:00:00 GMT',
+    });
+  });
+
+  it('does not remember a validator for a feed that failed to parse', async () => {
+    const { prisma } = await import('../db.js');
+    (prisma.runtimeState.findUnique as Mock).mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache'
+        ? Promise.resolve({
+            value: { validators: { [FEED_URLS[0]]: { etag: '"old"', lastModified: null } }, sitemaps: {} },
+          })
+        : Promise.resolve(null),
+    );
+    mockHttp((url) => {
+      if (url === FEED_URLS[0]) return { data: '<rss><channel><item>unclosed', headers: { etag: '"new"' } };
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    // A stored validator would make every later run a 304 "success".
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toBeUndefined();
+    expect(summary.phases.feeds.failed).toBeGreaterThan(0);
+  });
+
+  it('drops the feed validator when an item failed so it is retried', async () => {
+    const link = `${ARTICLE_PREFIX}retry-me`;
+    mockHttp(
+      baseRoutes({
+        [FEED_URLS[0]]: [{ link, title: 'Retry Me' }],
+      }),
+    );
+    const { upsert } = await articleMocks();
+    upsert.mockReset().mockRejectedValueOnce(new Error('database hiccup')).mockResolvedValue({ id: 1 });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    const summary = await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const saved = await savedIngestionCache();
+    expect(saved.validators[FEED_URLS[0]]).toBeUndefined();
+    expect(summary.phases.feeds.failed_items).toBeGreaterThan(0);
+  });
+
+  it('uses sitemap conditional headers and resumes the persisted archive cursor', async () => {
+    const page4 = TELEGRAPH_SITEMAP_PAGE(4);
+    const cache = {
+      validators: { [TELEGRAPH_SITEMAP_PAGE(1)]: { etag: '"sm-v1"', lastModified: null } },
+      sitemaps: {
+        'The Sierra Leone Telegraph': { newest_lastmod: null, archive_page: 4, archive_complete: false },
+      },
+    };
+    const { prisma } = await import('../db.js');
+    (prisma.runtimeState.findUnique as Mock).mockImplementation((args: { where?: { key?: string } }) =>
+      args.where?.key === 'ingestion_cache' ? Promise.resolve({ value: cache }) : Promise.resolve(null),
+    );
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return { status: 304, data: '' };
+      if (url === page4) return sitemapXml([]);
+      if (url.startsWith('https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-')) return httpError(404);
+      return baseRoutes({})(url);
+    });
+
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    const page1Call = (axios.get as Mock).mock.calls.find(([url]) => url === TELEGRAPH_SITEMAP_PAGE(1));
+    expect(page1Call?.[1]).toEqual(
+      expect.objectContaining({ headers: expect.objectContaining({ 'If-None-Match': '"sm-v1"' }) }),
+    );
+    expect(httpCalls()).toContain(page4);
+    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(2));
+    expect(httpCalls()).not.toContain(TELEGRAPH_SITEMAP_PAGE(3));
+
+    const runtimeUpsert = prisma.runtimeState.upsert as Mock;
+    const cacheCall = runtimeUpsert.mock.calls.find(
+      ([args]) => (args as { where?: { key?: string } }).where?.key === 'ingestion_cache',
+    );
+    expect(cacheCall).toBeDefined();
+    const saved = (cacheCall as [{ create: { value: typeof cache } }])[0].create.value;
+    expect(saved.validators[TELEGRAPH_SITEMAP_PAGE(1)]).toEqual({ etag: '"sm-v1"', lastModified: null });
+    expect(saved.sitemaps['The Sierra Leone Telegraph']).toMatchObject({ archive_page: 4, archive_complete: true });
+  });
+
+  it('falls back to JSON-LD body content and the page meta description', async () => {
+    const link = `${ARTICLE_PREFIX}jsonld`;
+    const bodyA = 'First JSON-LD paragraph that is comfortably longer than forty characters.';
+    const bodyB = 'Second JSON-LD paragraph that is also comfortably longer than forty characters.';
+    const pageHtml = `<html><head>
+      <meta property="og:description" content="Page meta summary">
+      </head><body>
+        <div class="entry-content"><div class="not-a-paragraph">Changed markup</div></div>
+        <script type="application/ld+json">${JSON.stringify({ articleBody: `${bodyA}\n\n${bodyB}` })}</script>
+      </body></html>`;
+    mockHttp((url) => {
+      if (url === link) return pageHtml;
+      return baseRoutes({
+        [FEED_URLS[0]]: [{ link, title: 'Fallback Extraction Article' }],
+      })(url);
+    });
+
+    const { upsert } = await articleMocks();
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.paragraphs).toEqual([bodyA, bodyB]);
+    expect(create.contentSource).toBe('page');
+    expect(create.description).toBe('Page meta summary');
+  });
+
+  it('uses sitemap extraction fallback for old archive pages with changed markup', async () => {
+    const story = SITEMAP_STORY;
+    const body = 'Archive body paragraph that is comfortably longer than forty characters.';
+    const pageHtml = `<html><head>
+      <meta property="og:title" content="Archive Story">
+      <meta property="og:description" content="Archive summary">
+      <meta property="article:published_time" content="2026-09-01T10:00:00Z">
+      </head><body>
+        <main><p>${body}</p></main>
+      </body></html>`;
+    mockHttp((url) => {
+      if (url === TELEGRAPH_SITEMAP_PAGE(1)) return sitemapXml([story]);
+      if (url === story) return pageHtml;
+      if (url.startsWith('https://www.thesierraleonetelegraph.com/wp-sitemap-posts-post-')) return httpError(404);
+      return baseRoutes({})(url);
+    });
+
+    const { findMany, upsert } = await articleMocks();
+    findMany.mockImplementation(findManyRouting({}));
+    const { runSierraLeoneIngestion } = await import('../services/scraper.js');
+    await runSierraLeoneIngestion({ skipImageBackfill: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const create = (upsert.mock.calls[0][0] as { create: Record<string, unknown> }).create;
+    expect(create.paragraphs).toEqual([body]);
+    expect(create.contentSource).toBe('page');
   });
 
   it('handles individual article ingestion errors without aborting the run', async () => {
@@ -784,5 +1419,21 @@ describe('parseSitemapUrls', () => {
   it('returns an empty array for XML without URLs', async () => {
     const { parseSitemapUrls } = await import('../services/scraper.js');
     expect(parseSitemapUrls('<urlset></urlset>')).toEqual([]);
+  });
+
+  it('parses sitemap entries with optional lastmod timestamps', async () => {
+    const { parseSitemapEntries } = await import('../services/ingestion/sitemap.js');
+    const entries = parseSitemapEntries(
+      `<urlset>
+        <url><loc>https://example.com/a</loc><lastmod>2026-09-01T10:00:00Z</lastmod></url>
+        <url><loc>https://example.com/b</loc></url>
+        <url><loc>https://example.com/c</loc><lastmod>not-a-date</lastmod></url>
+      </urlset>`,
+    );
+    expect(entries).toEqual([
+      { loc: 'https://example.com/a', lastmod: Date.parse('2026-09-01T10:00:00Z') },
+      { loc: 'https://example.com/b', lastmod: null },
+      { loc: 'https://example.com/c', lastmod: null },
+    ]);
   });
 });

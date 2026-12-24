@@ -31,15 +31,13 @@ vi.mock('../db.js', () => ({
 
 const TEST_API_KEY = 'test-key-123';
 const originalApiKey = process.env.API_KEY;
-const originalClerkSecretKey = process.env.CLERK_SECRET_KEY;
-const originalClerkAuthorizedParties = process.env.CLERK_AUTHORIZED_PARTIES;
+const originalBetterAuthUrl = process.env.BETTER_AUTH_URL;
 const originalNodeEnv = process.env.NODE_ENV;
 
 process.env.API_KEY = TEST_API_KEY;
 process.env.NODE_ENV = 'test';
 // Keep the auth middleware deterministic regardless of the developer's shell.
-delete process.env.CLERK_SECRET_KEY;
-delete process.env.CLERK_AUTHORIZED_PARTIES;
+delete process.env.BETTER_AUTH_URL;
 
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
@@ -57,8 +55,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreEnv('API_KEY', originalApiKey);
-  restoreEnv('CLERK_SECRET_KEY', originalClerkSecretKey);
-  restoreEnv('CLERK_AUTHORIZED_PARTIES', originalClerkAuthorizedParties);
+  restoreEnv('BETTER_AUTH_URL', originalBetterAuthUrl);
   restoreEnv('NODE_ENV', originalNodeEnv);
 });
 
@@ -199,6 +196,35 @@ describe('OpenAPI spec', () => {
     expect(operationCount).toBeGreaterThanOrEqual(8);
     expect(spec.paths?.['/api/news']?.get).toBeDefined();
     expect(spec.paths?.['/v1/news']?.get).toBeDefined();
+  });
+
+  it('documents the public read-only feeds without auth requirements', async () => {
+    const { swaggerSpec } = await import('../config/swagger.js');
+    type OperationWithDocs = {
+      description?: string;
+      security?: unknown[];
+      parameters?: unknown;
+      responses?: Record<string, unknown>;
+    };
+    const spec = swaggerSpec as { paths?: Record<string, { get?: OperationWithDocs }> };
+
+    for (const [publicPath, sourcePath] of [
+      ['/v1/public/news', '/v1/news'],
+      ['/v1/public/videos', '/v1/videos'],
+    ] as const) {
+      const operation = spec.paths?.[publicPath]?.get;
+      const source = spec.paths?.[sourcePath]?.get;
+      expect(operation).toBeDefined();
+      expect(source).toBeDefined();
+      expect(operation?.security).toEqual([]);
+      expect(operation?.description).toContain('no credential required');
+      expect(operation?.responses?.['401']).toBeUndefined();
+      expect(operation?.responses?.['403']).toBeUndefined();
+      expect(operation?.parameters).toEqual(source?.parameters);
+      expect(operation?.responses?.['200']).toEqual(source?.responses?.['200']);
+      expect(source?.security).toEqual([{ bearerAuth: [] }]);
+      expect(source?.responses?.['401']).toBeDefined();
+    }
   });
 
   it('prefers the TypeScript route sources and falls back to compiled JavaScript', async () => {

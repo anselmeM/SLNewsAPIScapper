@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import logger from '../logger.js';
+import { scraperRequestDelayMs } from '../config/scraper-tuning.js';
 import { assertSafeFetchUrl, isUnsafeFetchError } from './safe-url.js';
 import { fetchFollowingSafeRedirects, isOkOrRedirectStatus, safeHttpAgent, safeHttpsAgent } from './safe-fetch.js';
 
@@ -26,6 +27,28 @@ export interface RetryOptions {
    * attempt starts; each attempt's axios timeout is also capped to the time left.
    */
   deadlineMs?: number;
+  /**
+   * Treat HTTP 304 as a successful response instead of throwing. Callers using
+   * conditional GET inspect `response.status === 304` and skip re-parsing.
+   */
+  acceptNotModified?: boolean;
+}
+
+/** Reads a response header from axios Headers or a plain object (case-insensitive). */
+export function responseHeader(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const record = headers as Record<string, unknown> & { get?: (headerName: string) => unknown };
+  let raw: unknown;
+  if (typeof record.get === 'function') raw = record.get(name);
+  if (raw === undefined || raw === null) {
+    const wanted = name.toLowerCase();
+    const key = Object.keys(record).find((candidate) => candidate.toLowerCase() === wanted);
+    if (key !== undefined) raw = record[key];
+  }
+  if (Array.isArray(raw)) raw = raw[0];
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  return value === '' ? null : value;
 }
 
 /**
@@ -37,6 +60,43 @@ export async function sleep(ms: number): Promise<void> {
     return;
   }
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Per-host spacing state shared by every fetchWithRetry call in this process.
+// Slots are reserved synchronously before awaiting, so concurrent callers to
+// the same host queue behind each other instead of bursting.
+const hostNextStartAt = new Map<string, number>();
+
+/** Test-only: clears remembered per-host pacing slots. */
+export function resetRequestPacer(): void {
+  hostNextStartAt.clear();
+}
+
+export interface PaceRequestOptions {
+  delayMs?: number;
+  now?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Waits until this request's per-host slot is due and reserves the next slot.
+ * Requests to different hosts do not wait on each other.
+ */
+export async function paceRequest(url: string, options: PaceRequestOptions = {}): Promise<void> {
+  const delayMs = options.delayMs ?? scraperRequestDelayMs();
+  if (delayMs <= 0) return;
+
+  let host: string;
+  try {
+    host = new URL(url).host.toLowerCase();
+  } catch {
+    host = '';
+  }
+  const now = options.now ?? Date.now();
+  const earliest = hostNextStartAt.get(host) ?? 0;
+  const startAt = Math.max(now, earliest);
+  hostNextStartAt.set(host, startAt + delayMs);
+  if (startAt > now) await (options.sleepFn ?? sleep)(startAt - now);
 }
 
 /**
@@ -117,8 +177,14 @@ export async function fetchWithRetry(
   // Feed-controlled URLs must not reach internal addresses (sync guard: blocks
   // loopback/private literals and local hostnames before any network I/O).
   assertSafeFetchUrl(url);
-  const { retries, deadlineMs } =
-    typeof retryOptions === 'number' ? { retries: retryOptions, deadlineMs: undefined } : retryOptions;
+  const { retries, deadlineMs, acceptNotModified } =
+    typeof retryOptions === 'number'
+      ? { retries: retryOptions, deadlineMs: undefined, acceptNotModified: false }
+      : {
+          retries: retryOptions.retries,
+          deadlineMs: retryOptions.deadlineMs,
+          acceptNotModified: retryOptions.acceptNotModified === true,
+        };
   const maxAttempts = Math.max(1, Math.floor(retries ?? MAX_RETRIES));
 
   let lastError: unknown;
@@ -145,7 +211,7 @@ export async function fetchWithRetry(
       // Redirects are followed manually so every Location is validated before
       // the next request; the safe redirect helper owns the 5-hop limit.
       maxRedirects: 0,
-      validateStatus: isOkOrRedirectStatus,
+      validateStatus: (status: number) => isOkOrRedirectStatus(status) || (acceptNotModified && status === 304),
     };
     if (remainingMs !== undefined) {
       const configuredTimeout = attemptOptions.timeout;
@@ -154,7 +220,10 @@ export async function fetchWithRetry(
     }
 
     try {
-      return await fetchFollowingSafeRedirects(url, (target) => axios.get(target, attemptOptions));
+      return await fetchFollowingSafeRedirects(url, async (target) => {
+        await paceRequest(target);
+        return axios.get(target, attemptOptions);
+      });
     } catch (err) {
       lastError = err;
       if (isUnsafeFetchError(err)) throw err;

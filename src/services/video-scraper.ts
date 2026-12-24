@@ -1,77 +1,32 @@
-import * as cheerio from 'cheerio';
 import { prisma } from '../db.js';
 import { SIERRA_LEONE_VIDEO_SOURCES, VideoSourceConfig, getYouTubeFeedUrl } from '../config/video-sources.js';
-import { normalizeArticleUrl } from '../utils/url.js';
-import { toWatchUrl } from '../utils/videoUrl.js';
-import { parsePublishedDate, PubDateSource } from '../utils/dates.js';
-import { fetchWithRetry, USER_AGENT, sleep } from '../utils/http.js';
+import { fetchWithRetry, USER_AGENT } from '../utils/http.js';
+import { mapWithConcurrency } from '../utils/concurrency.js';
+import { scraperConcurrency } from '../config/scraper-tuning.js';
+import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from './source-health.js';
+import { parseYouTubeAtomFeed } from './youtube-feed.js';
+import { topicsForCategories } from '../config/taxonomy.js';
+import { tagsForText } from './team-tags.js';
 import logger from '../logger.js';
 
-export interface ParsedVideo {
+export { parseYouTubeAtomFeed, type ParsedVideo } from './youtube-feed.js';
+
+interface ExistingVideoRow {
   videoId: string;
   title: string;
-  url: string;
   description: string | null;
   thumbnailUrl: string | null;
   channelId: string;
   channelTitle: string;
-  publishedAt: Date;
-  publishedAtSource: PubDateSource;
-  publishedAtRaw: string | null;
   category: string[];
+  topics: string[];
+  teams: string[];
+  isShort: boolean;
+  archivedAt: Date | null;
 }
 
-export function parseYouTubeAtomFeed(
-  xml: string,
-  defaultCategory: string[] = [],
-  now: Date = new Date(),
-): ParsedVideo[] {
-  const $ = cheerio.load(xml, { xmlMode: true });
-  const feedChannelTitle = $('feed > title').text().trim() || $('author > name').first().text().trim();
-  const feedChannelId = $('yt\\:channelId').first().text().trim() || '';
-
-  const videos: ParsedVideo[] = [];
-
-  $('entry').each((_, el) => {
-    const entry = $(el);
-    const videoId =
-      entry.find('yt\\:videoId').text().trim() ||
-      entry
-        .find('id')
-        .text()
-        .replace(/^yt:video:/, '')
-        .trim();
-
-    if (!videoId) return;
-
-    const title = entry.find('title').text().trim() || 'Untitled Video';
-    const linkHref = entry.find('link[rel="alternate"]').attr('href') || `https://www.youtube.com/watch?v=${videoId}`;
-    const publishedText = entry.find('published').text().trim() || entry.find('updated').text().trim();
-    const published = parsePublishedDate(publishedText, now);
-    const channelTitle = entry.find('author > name').text().trim() || feedChannelTitle || 'YouTube Channel';
-    const channelId = entry.find('yt\\:channelId').text().trim() || feedChannelId;
-
-    const mediaGroup = entry.find('media\\:group');
-    const description = mediaGroup.find('media\\:description').text().trim() || null;
-    const thumbnail =
-      mediaGroup.find('media\\:thumbnail').attr('url') || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-
-    videos.push({
-      videoId,
-      title: title.slice(0, 500),
-      url: toWatchUrl(normalizeArticleUrl(linkHref), videoId),
-      description: description ? description.slice(0, 2000) : null,
-      thumbnailUrl: thumbnail,
-      channelId,
-      channelTitle: channelTitle.slice(0, 200),
-      publishedAt: published.date,
-      publishedAtSource: published.source,
-      publishedAtRaw: published.raw,
-      category: defaultCategory,
-    });
-  });
-
-  return videos;
+function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 export async function syncYouTubeChannel(
@@ -79,12 +34,16 @@ export async function syncYouTubeChannel(
   deadlineAt?: number,
 ): Promise<{
   ingested: number;
+  updated: number;
   skipped: number;
   errors: number;
+  feedOk: boolean;
 }> {
   let ingested = 0;
+  let updated = 0;
   let skipped = 0;
   let errors = 0;
+  let feedOk = false;
 
   const feedUrl = getYouTubeFeedUrl(source.channelId);
   logger.info({ channel: source.name, feedUrl }, 'Syncing YouTube channel feed');
@@ -97,22 +56,66 @@ export async function syncYouTubeChannel(
     );
 
     const videos = parseYouTubeAtomFeed(String(data), source.category);
+    feedOk = true;
+    recordSourceSuccess(source.name, Date.now(), 'video');
     logger.info({ channel: source.name, count: videos.length }, 'Found videos in YouTube feed');
 
     // One batched lookup for the whole channel instead of a findUnique per video.
-    const existingVideoIds = new Set<string>();
+    const existingByVideoId = new Map<string, ExistingVideoRow>();
     if (videos.length > 0) {
       const existingVideos = await prisma.video.findMany({
         where: { videoId: { in: videos.map((v) => v.videoId) } },
-        select: { videoId: true },
+        select: {
+          videoId: true,
+          title: true,
+          description: true,
+          thumbnailUrl: true,
+          channelId: true,
+          channelTitle: true,
+          category: true,
+          topics: true,
+          teams: true,
+          isShort: true,
+          archivedAt: true,
+        },
       });
-      for (const video of existingVideos) existingVideoIds.add(video.videoId);
+      for (const video of existingVideos) existingByVideoId.set(video.videoId, video as ExistingVideoRow);
     }
 
     for (const v of videos) {
       try {
-        if (existingVideoIds.has(v.videoId)) {
-          skipped++;
+        const existing = existingByVideoId.get(v.videoId);
+        if (existing) {
+          if (existing.archivedAt) {
+            skipped++;
+            continue;
+          }
+          const description = v.description ?? existing.description;
+          const thumbnailUrl = v.thumbnailUrl ?? existing.thumbnailUrl;
+          const channelId = v.channelId || existing.channelId;
+          const channelTitle = v.channelTitle || existing.channelTitle;
+          const category = v.category.length > 0 ? v.category : existing.category;
+          const topics = topicsForCategories(category);
+          const teams = tagsForText(v.title, description);
+          const updateData: Record<string, unknown> = {};
+
+          if (v.title !== existing.title) updateData.title = v.title;
+          if (description !== existing.description) updateData.description = description;
+          if (thumbnailUrl !== existing.thumbnailUrl) updateData.thumbnailUrl = thumbnailUrl;
+          if (channelId !== existing.channelId) updateData.channelId = channelId;
+          if (channelTitle !== existing.channelTitle) updateData.channelTitle = channelTitle;
+          if (!arraysEqual(category, existing.category)) updateData.category = category;
+          if (!arraysEqual(topics, existing.topics ?? [])) updateData.topics = topics;
+          if (!arraysEqual(teams, existing.teams ?? [])) updateData.teams = teams;
+          if (v.isShort !== existing.isShort) updateData.isShort = v.isShort;
+
+          if (Object.keys(updateData).length > 0) {
+            await prisma.video.update({ where: { videoId: v.videoId }, data: updateData });
+            updated++;
+            logger.info({ videoId: v.videoId, fields: Object.keys(updateData) }, 'Updated existing video metadata');
+          } else {
+            skipped++;
+          }
           continue;
         }
 
@@ -133,10 +136,25 @@ export async function syncYouTubeChannel(
             publishedAtSource: v.publishedAtSource,
             publishedAtRaw: v.publishedAtRaw,
             category: v.category,
+            topics: topicsForCategories(v.category),
+            teams: tagsForText(v.title, v.description),
+            isShort: v.isShort,
           },
         });
 
-        existingVideoIds.add(v.videoId);
+        existingByVideoId.set(v.videoId, {
+          videoId: v.videoId,
+          title: v.title,
+          description: v.description,
+          thumbnailUrl: v.thumbnailUrl,
+          channelId: v.channelId || source.channelId,
+          channelTitle: v.channelTitle || source.name,
+          category: v.category,
+          topics: topicsForCategories(v.category),
+          teams: tagsForText(v.title, v.description),
+          isShort: v.isShort,
+          archivedAt: null,
+        });
         ingested++;
       } catch (upsertError) {
         errors++;
@@ -145,42 +163,102 @@ export async function syncYouTubeChannel(
     }
   } catch (feedError) {
     errors++;
+    recordSourceFailure(source.name, feedError, Date.now(), 'video');
     logger.error({ channel: source.name, error: feedError }, 'Failed to fetch YouTube feed');
   }
 
-  return { ingested, skipped, errors };
+  return { ingested, updated, skipped, errors, feedOk };
 }
 
 export async function runSierraLeoneVideoIngestion(deadlineAt?: number): Promise<{
   totalIngested: number;
+  totalUpdated: number;
   totalSkipped: number;
   totalErrors: number;
+  channelsAttempted: number;
+  channelsSucceeded: number;
+  channelsFailed: number;
+  channelsSkipped: number;
+  channelsBackedOff: number;
 }> {
   logger.info('Starting Sierra Leone Video Ingestion Cycle');
 
   let totalIngested = 0;
+  let totalUpdated = 0;
   let totalSkipped = 0;
   let totalErrors = 0;
+  let channelsAttempted = 0;
+  let channelsSucceeded = 0;
+  let channelsFailed = 0;
+  let channelsSkipped = 0;
+  let channelsBackedOff = 0;
 
-  for (const source of SIERRA_LEONE_VIDEO_SOURCES) {
+  const channelResults = await mapWithConcurrency(SIERRA_LEONE_VIDEO_SOURCES, scraperConcurrency(), async (source) => {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
       logger.warn(
         { channel: source.name, deadlineAt },
         'Ingestion deadline reached; skipping remaining video channels',
       );
-      break;
+      return {
+        source,
+        skippedByDeadline: true,
+        skippedByBackoff: false,
+        ingested: 0,
+        updated: 0,
+        skipped: 0,
+        errors: 0,
+        feedOk: false,
+      };
     }
+    if (shouldSkipSource(source.name, Date.now(), 'video')) {
+      logger.info({ channel: source.name }, 'Skipping video channel during backoff');
+      return {
+        source,
+        skippedByDeadline: false,
+        skippedByBackoff: true,
+        ingested: 0,
+        updated: 0,
+        skipped: 0,
+        errors: 0,
+        feedOk: false,
+      };
+    }
+    const result = await syncYouTubeChannel(source, deadlineAt);
+    return { source, skippedByDeadline: false, skippedByBackoff: false, ...result };
+  });
 
-    const { ingested, skipped, errors } = await syncYouTubeChannel(source, deadlineAt);
-    totalIngested += ingested;
-    totalSkipped += skipped;
-    totalErrors += errors;
-
-    // Small politeness pause between feeds
-    await sleep(500);
+  for (const result of channelResults) {
+    if (result.skippedByDeadline) {
+      channelsSkipped += 1;
+      continue;
+    }
+    if (result.skippedByBackoff) {
+      channelsBackedOff += 1;
+      continue;
+    }
+    channelsAttempted += 1;
+    if (result.feedOk) channelsSucceeded += 1;
+    else channelsFailed += 1;
+    totalIngested += result.ingested;
+    totalUpdated += result.updated;
+    totalSkipped += result.skipped;
+    totalErrors += result.errors;
   }
 
-  logger.info({ totalIngested, totalSkipped, totalErrors }, 'Sierra Leone Video Ingestion Cycle Complete');
+  logger.info(
+    { totalIngested, totalUpdated, totalSkipped, totalErrors },
+    'Sierra Leone Video Ingestion Cycle Complete',
+  );
 
-  return { totalIngested, totalSkipped, totalErrors };
+  return {
+    totalIngested,
+    totalUpdated,
+    totalSkipped,
+    totalErrors,
+    channelsAttempted,
+    channelsSucceeded,
+    channelsFailed,
+    channelsSkipped,
+    channelsBackedOff,
+  };
 }

@@ -10,6 +10,9 @@ import {
   RETRY_DELAY_MS,
   MAX_RETRY_AFTER_MS,
   MAX_BACKOFF_MS,
+  responseHeader,
+  paceRequest,
+  resetRequestPacer,
 } from '../utils/http.js';
 
 vi.mock('axios');
@@ -28,6 +31,38 @@ describe('http utilities', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.mocked(axios.get).mockReset();
+    resetRequestPacer();
+  });
+
+  describe('paceRequest', () => {
+    it('spaces requests to the same host while leaving other hosts independent', async () => {
+      const waits: number[] = [];
+      const sleepFn = async (ms: number): Promise<void> => {
+        waits.push(ms);
+      };
+
+      await paceRequest('https://a.example/first', { delayMs: 1000, now: 0, sleepFn });
+      await paceRequest('https://a.example/second', { delayMs: 1000, now: 100, sleepFn });
+      expect(waits).toEqual([900]);
+
+      await paceRequest('https://b.example/first', { delayMs: 1000, now: 100, sleepFn });
+      expect(waits).toEqual([900]);
+
+      await paceRequest('https://a.example/third', { delayMs: 1000, now: 2000, sleepFn });
+      expect(waits).toEqual([900]);
+    });
+
+    it('does no waiting when the delay is zero or disabled', async () => {
+      const waits: number[] = [];
+      const sleepFn = async (ms: number): Promise<void> => {
+        waits.push(ms);
+      };
+
+      await paceRequest('https://a.example/first', { delayMs: 0, now: 0, sleepFn });
+      await paceRequest('https://a.example/second', { delayMs: 0, now: 0, sleepFn });
+
+      expect(waits).toEqual([]);
+    });
   });
 
   describe('sleep', () => {
@@ -71,6 +106,22 @@ describe('http utilities', () => {
 
     it('accepts an array header value', () => {
       expect(parseRetryAfterMs(['7'], now)).toBe(7000);
+    });
+  });
+
+  describe('responseHeader', () => {
+    it('reads headers from plain objects case-insensitively and from axios get()', () => {
+      expect(responseHeader({ ETag: '"v1"' }, 'etag')).toBe('"v1"');
+      expect(
+        responseHeader(
+          { get: (name: string) => (name.toLowerCase() === 'last-modified' ? ' yesterday ' : null) },
+          'last-modified',
+        ),
+      ).toBe('yesterday');
+      expect(responseHeader({ 'retry-after': ['5'] }, 'retry-after')).toBe('5');
+      expect(responseHeader({ etag: '   ' }, 'etag')).toBeNull();
+      expect(responseHeader(null, 'etag')).toBeNull();
+      expect(responseHeader({}, 'etag')).toBeNull();
     });
   });
 
@@ -118,6 +169,21 @@ describe('http utilities', () => {
       const res = await fetchWithRetry('https://example.com', {}, 3);
       expect(res).toBe(successResponse);
       expect(axios.get).toHaveBeenCalledTimes(2);
+    });
+
+    it('accepts 304 only when conditional GET is explicitly enabled', async () => {
+      const notModified = { data: '', status: 304, headers: {} };
+      vi.mocked(axios.get).mockResolvedValue({ ...notModified } as never);
+
+      const res = await fetchWithRetry('https://example.com/feed', {}, { acceptNotModified: true });
+      expect(res).toMatchObject({ status: 304 });
+
+      const config = vi.mocked(axios.get).mock.calls[0][1] as { validateStatus?: (status: number) => boolean };
+      expect(config.validateStatus?.(304)).toBe(true);
+
+      await fetchWithRetry('https://example.com/feed');
+      const defaultConfig = vi.mocked(axios.get).mock.calls[1][1] as { validateStatus?: (status: number) => boolean };
+      expect(defaultConfig.validateStatus?.(304)).toBe(false);
     });
 
     it('does not retry on 404 client error', async () => {

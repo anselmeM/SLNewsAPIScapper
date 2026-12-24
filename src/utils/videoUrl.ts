@@ -22,7 +22,7 @@ export function toWatchUrl(rawUrl: string, videoId: string): string {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const isYouTube = host === 'youtu.be' || host.endsWith('youtube.com');
+  const isYouTube = host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com');
   if (!isYouTube) return rawUrl;
 
   const path = parsed.pathname;

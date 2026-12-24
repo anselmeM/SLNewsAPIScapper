@@ -19,6 +19,8 @@ model Article {
   author               String
   description          String?
   category             String[]
+  topics               String[]  @default([])
+  teams                String[]  @default([])
   imageUrl             String?
   paragraphs           String[]
   pubDate              DateTime
@@ -33,6 +35,9 @@ model Article {
   contentAttempts      Int       @default(0)
   lastContentAttemptAt DateTime?
   source               String
+  // Operator takedown/soft archive: hidden from all APIs but kept for dedupe/IDs.
+  archivedAt           DateTime?
+  archiveReason        String?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @default(now()) @updatedAt
 
@@ -43,6 +48,9 @@ model Article {
   @@index([pubDate, id])
   @@index([contentSource])
   @@index([category], type: Gin)
+  @@index([topics], type: Gin)
+  @@index([teams], type: Gin)
+  @@index([archivedAt])
 }
 
 model Video {
@@ -59,7 +67,13 @@ model Video {
   publishedAtSource String   @default("published")
   publishedAtRaw    String?
   category          String[]
-  createdAt         DateTime @default(now())
+  topics            String[] @default([])
+  teams             String[] @default([])
+  isShort           Boolean   @default(false)
+  // Operator takedown/soft archive: hidden from all APIs but kept for dedupe/IDs.
+  archivedAt        DateTime?
+  archiveReason     String?
+  createdAt         DateTime  @default(now())
   updatedAt         DateTime @default(now()) @updatedAt
 
   @@index([publishedAt])
@@ -68,6 +82,9 @@ model Video {
   @@index([channelTitle, publishedAt])
   @@index([publishedAt, id])
   @@index([category], type: Gin)
+  @@index([topics], type: Gin)
+  @@index([teams], type: Gin)
+  @@index([archivedAt])
 }
 
 // Customer API keys (sellable-product credential model).
@@ -75,7 +92,7 @@ model Video {
 // Only the SHA-256 hash of a key is stored: the raw `slk_...` value is shown
 // once at creation time (see scripts/api-keys.ts) and can never be recovered.
 // `scopes` holds the granted scopes (`v1:read`, `internal:read`); the static
-// API_KEY and Clerk session JWTs get their scopes from env instead.
+// API_KEY and Better Auth session JWTs get their scopes from env instead.
 model ApiKey {
   id         Int           @id @default(autoincrement())
   name       String
@@ -100,4 +117,15 @@ model ApiKeyUsage {
 
   @@unique([apiKeyId, day])
   @@index([day])
+}
+
+// Cross-process key/value snapshots (image backfill, source health, ingestion
+// run summaries). The cron worker writes; the web service reads them through
+// /api/stats. Keys are operational state, not part of the public data contract.
+model RuntimeState {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("runtime_state")
 }

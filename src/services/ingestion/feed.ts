@@ -3,9 +3,15 @@ import { prisma } from '../../db.js';
 import { SIERRA_LEONE_SOURCES } from '../../config/sources.js';
 import type { DedupeIndex } from '../dedupe.js';
 import { recordSourceFailure, recordSourceSuccess, shouldSkipSource } from '../source-health.js';
-import { USER_AGENT, fetchWithRetry, sleep } from '../../utils/http.js';
+import { USER_AGENT, fetchWithRetry } from '../../utils/http.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
+import { scraperConcurrency } from '../../config/scraper-tuning.js';
 import { parsePublishedDate } from '../../utils/dates.js';
 import logger from '../../logger.js';
+import { conditionalHeaders, createIngestionCacheState, forgetValidator, rememberValidator } from './cache.js';
+import type { IngestionCacheState } from './cache.js';
+import { topicsForCategories } from '../../config/taxonomy.js';
+import { tagsForText } from '../team-tags.js';
 import {
   canRepairContent,
   contentRepairUpdate,
@@ -19,8 +25,16 @@ import {
   needsContentRepair,
   paragraphsFromHtml,
   resolveFeedImage,
+  summarizeParagraphs,
 } from './content.js';
-import type { ContentRepairContext, ExistingArticleMeta, FeedItem, IngestionRunContext, PendingItem } from './types.js';
+import type {
+  ContentRepairContext,
+  ExistingArticleMeta,
+  FeedItem,
+  FeedPassResult,
+  IngestionRunContext,
+  PendingItem,
+} from './types.js';
 
 const parser = new Parser();
 const MAX_IMAGE_FETCHES_PER_RUN = 10;
@@ -72,9 +86,14 @@ async function loadExisting(links: string[]): Promise<Map<string, ExistingArticl
     select: {
       id: true,
       link: true,
+      title: true,
       imageUrl: true,
       description: true,
       category: true,
+      topics: true,
+      teams: true,
+      createdAt: true,
+      archivedAt: true,
       source: true,
       paragraphs: true,
       contentSource: true,
@@ -92,9 +111,10 @@ async function updateExistingArticle(
   title: string,
   context: IngestionRunContext,
   contentRepairs: ContentRepairContext,
-): Promise<void> {
-  // Fill only metadata that is still missing, using the feed item we already
-  // fetched. Existing values are never overwritten.
+): Promise<boolean> {
+  // Soft-archived rows are operator takedowns: keep the row as dedupe memory
+  // and never mutate or resurrect it from a feed.
+  if (existing.archivedAt) return false;
   const updateData: Record<string, unknown> = {};
 
   if (!existing.imageUrl) {
@@ -115,8 +135,40 @@ async function updateExistingArticle(
     if (description) updateData.description = description;
   }
 
-  if (existing.category.length === 0 && item.categories && item.categories.length > 0) {
-    updateData.category = item.categories;
+  const itemCategories = item.categories && item.categories.length > 0 ? item.categories : null;
+  let effectiveCategories = existing.category;
+  if (existing.category.length === 0 && itemCategories) {
+    updateData.category = itemCategories;
+    effectiveCategories = itemCategories;
+  }
+  const desiredTopics = topicsForCategories(effectiveCategories);
+  const existingTopics = existing.topics ?? [];
+  if (
+    desiredTopics.length !== existingTopics.length ||
+    desiredTopics.some((topic, index) => topic !== existingTopics[index])
+  ) {
+    updateData.topics = desiredTopics;
+  }
+
+  // Recently ingested stories can still change at the publisher (corrected
+  // headlines, expanded feed summaries/bodies); refresh those without touching
+  // the original publication date or older archived rows.
+  const recent = existing.createdAt !== undefined && existing.createdAt.getTime() >= Date.now() - 24 * 60 * 60 * 1000;
+  if (recent) {
+    if (title.trim() && title.trim() !== existing.title) {
+      updateData.title = title.trim().slice(0, 500);
+    }
+    const itemDescription = extractDescription(item);
+    if (itemDescription && existing.description && itemDescription !== existing.description) {
+      updateData.description = itemDescription;
+    }
+    const feedParagraphs = paragraphsFromHtml(getFeedContentHtml(item));
+    if (feedParagraphs.length > existing.paragraphs.length && existing.contentSource !== 'page') {
+      updateData.paragraphs = feedParagraphs;
+      updateData.contentSource = 'feed';
+      updateData.contentAttempts = 0;
+      updateData.lastContentAttemptAt = new Date();
+    }
   }
 
   // Repair bodies that were stored empty (or legacy 'summary') while we already
@@ -125,12 +177,30 @@ async function updateExistingArticle(
     contentRepairs.repairs++;
     const page = await fetchArticlePage(link, contentSelectorForSource(existing.source));
     Object.assign(updateData, contentRepairUpdate(page, existing, updateData.imageUrl !== undefined));
+    if (!existing.description && updateData.description === undefined) {
+      const fallbackDescription = page.description ?? summarizeParagraphs(page.paragraphs);
+      if (fallbackDescription) updateData.description = fallbackDescription;
+    }
+  }
+
+  const effectiveTitle = typeof updateData.title === 'string' ? updateData.title : existing.title;
+  const effectiveDescription =
+    typeof updateData.description === 'string' ? updateData.description : existing.description;
+  const desiredTeams = tagsForText(effectiveTitle, effectiveDescription);
+  const existingTeams = existing.teams ?? [];
+  if (
+    desiredTeams.length !== existingTeams.length ||
+    desiredTeams.some((team, index) => team !== existingTeams[index])
+  ) {
+    updateData.teams = desiredTeams;
   }
 
   if (Object.keys(updateData).length > 0) {
     await prisma.article.update({ where: { id: existing.id }, data: updateData });
     logger.trace({ id: existing.id, title: title.slice(0, 50) }, 'Backfilled article meta');
+    return true;
   }
+  return false;
 }
 
 async function createArticle(
@@ -151,7 +221,7 @@ async function createArticle(
   const contentAttempts = contentSource === 'empty' ? 1 : 0;
   // Prefer the feed image (free); fall back to the page og:image.
   const imageUrl = await finalizeImageUrl(resolveFeedImage(link, feedHtml) ?? page.imageUrl);
-  const description = extractDescription(item);
+  const description = extractDescription(item) ?? page.description ?? summarizeParagraphs(paragraphs);
   const published = parsePublishedDate(item.pubDate);
 
   // Upsert instead of create: if an overlapping scrape run ingested this link
@@ -168,6 +238,8 @@ async function createArticle(
       author: item.creator || sourceName,
       description,
       category: item.categories || [],
+      topics: topicsForCategories(item.categories || []),
+      teams: tagsForText(title, description),
       imageUrl,
       paragraphs,
       contentSource,
@@ -176,44 +248,93 @@ async function createArticle(
       source: sourceName,
     },
   });
-
-  await sleep(1000);
 }
 
 async function ingestSource(
   source: (typeof SIERRA_LEONE_SOURCES)[number],
   context: IngestionRunContext,
   dedupeIndex: DedupeIndex,
-): Promise<void> {
+  cache: IngestionCacheState,
+): Promise<{ created: number; updated: number; failed_items: number; not_modified: boolean }> {
   logger.info({ source: source.name }, 'Checking feed');
-  const feedResponse = await fetchWithRetry(source.feedUrl, {
-    timeout: FEED_TIMEOUT_MS,
-    headers: { 'User-Agent': USER_AGENT },
-  });
-  const feed = await parser.parseString(String(feedResponse.data));
+  const feedResponse = await fetchWithRetry(
+    source.feedUrl,
+    {
+      timeout: FEED_TIMEOUT_MS,
+      headers: {
+        'User-Agent': USER_AGENT,
+        ...conditionalHeaders(cache.validators[source.feedUrl]),
+      },
+    },
+    { acceptNotModified: true },
+  );
+  if (feedResponse.status === 304) {
+    recordSourceSuccess(source.name);
+    logger.info({ source: source.name }, 'Feed not modified (304); skipping parse');
+    return { created: 0, updated: 0, failed_items: 0, not_modified: true };
+  }
+  let feed: Awaited<ReturnType<typeof parser.parseString>>;
+  try {
+    feed = await parser.parseString(String(feedResponse.data));
+  } catch (parseError) {
+    // Remembering a validator for a body that failed to parse would turn every
+    // later run into a 304 "success" and the feed would never be retried.
+    forgetValidator(cache, source.feedUrl);
+    throw parseError;
+  }
+  // Only a successfully parsed body may be remembered.
+  rememberValidator(cache, source.feedUrl, feedResponse.headers);
   recordSourceSuccess(source.name);
 
   const pendingItems = dedupePending(source.name, pendingFeedItems(feed.items as FeedItem[]), dedupeIndex);
   const existingByLink = await loadExisting(pendingItems.map((pending) => pending.link));
+  const counts = { created: 0, updated: 0, failed_items: 0, not_modified: false };
 
-  for (const { item, link, title } of pendingItems) {
+  // Dedupe decisions were made before this loop; page/DB work within the source
+  // can run with bounded concurrency while per-host pacing spaces requests.
+  await mapWithConcurrency(pendingItems, scraperConcurrency(), async ({ item, link, title }) => {
     try {
       const existing = existingByLink.get(link);
       if (existing) {
-        await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
-        continue;
+        const updated = await updateExistingArticle(existing, item, link, title, context, context.contentRepairs);
+        if (updated) counts.updated += 1;
+        return;
       }
       await createArticle(item, link, title, source.name, source.contentSelector);
+      counts.created += 1;
     } catch (itemError) {
+      counts.failed_items += 1;
       logger.warn({ title, error: itemError }, 'Error ingesting article');
     }
+  });
+  if (counts.failed_items > 0) {
+    // A stored validator would make the next run a 304 and skip the items that
+    // failed, so drop it and let the unchanged feed be re-read.
+    forgetValidator(cache, source.feedUrl);
   }
+  return counts;
 }
 
 /** One pass over every configured RSS source, sharing the run's budgets. */
-export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: DedupeIndex): Promise<void> {
+export async function ingestFeeds(
+  context: IngestionRunContext,
+  dedupeIndex: DedupeIndex,
+  cache: IngestionCacheState = createIngestionCacheState(),
+): Promise<FeedPassResult> {
+  const totals: FeedPassResult = {
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    skipped: 0,
+    not_modified: 0,
+    created: 0,
+    updated: 0,
+    failed_items: 0,
+    deadline_reached: false,
+  };
   for (const source of SIERRA_LEONE_SOURCES) {
     if (Date.now() >= context.deadlineAt) {
+      totals.deadline_reached = true;
       logger.warn(
         { source: source.name, deadlineAt: context.deadlineAt },
         'Ingestion deadline reached; skipping remaining article feeds',
@@ -222,15 +343,24 @@ export async function ingestFeeds(context: IngestionRunContext, dedupeIndex: Ded
     }
 
     if (shouldSkipSource(source.name)) {
+      totals.skipped += 1;
       logger.warn({ source: source.name }, 'Skipping feed during backoff');
       continue;
     }
 
+    totals.attempted += 1;
     try {
-      await ingestSource(source, context, dedupeIndex);
+      const counts = await ingestSource(source, context, dedupeIndex, cache);
+      totals.succeeded += 1;
+      if (counts.not_modified) totals.not_modified += 1;
+      totals.created += counts.created;
+      totals.updated += counts.updated;
+      totals.failed_items += counts.failed_items;
     } catch (feedError) {
+      totals.failed += 1;
       recordSourceFailure(source.name, feedError);
       logger.error({ source: source.name, error: feedError }, 'Error reading feed');
     }
   }
+  return totals;
 }

@@ -14,3 +14,7 @@ slnews-app-pin-legacy.patch
 
 # Husky auto-generated hook shims
 .husky/_
+
+# Markdown docs - kept on disk but not tracked in the repo (force-add a
+# deliberate document with `git add -f`).
+*.md

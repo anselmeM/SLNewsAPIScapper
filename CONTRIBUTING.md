@@ -27,7 +27,7 @@ npm run lint             # oxlint + prettier --check on src/
 
 Requires Node.js **>= 22.12** (`.nvmrc` pins Node 22). For a local database, copy `.env.example` to `.env` and apply the committed migration with `npm run db:migrate:deploy` (or `npm run db:push` for a throwaway DB).
 
-The entrypoints validate the environment at startup: `DATABASE_URL` is required, `PORT`/`NODE_ENV` must be valid, and a production HTTP server needs `API_KEY` or `CLERK_SECRET_KEY` (missing/invalid values exit `1` before listening; malformed numeric tunables only warn). The scrape worker (`npm run scrape`) and `--scrape-only` validate without requiring API credentials. Request-time auth behaviour is unchanged.
+The entrypoints validate the environment at startup: `DATABASE_URL` is required, `PORT`/`NODE_ENV` must be valid, and a production HTTP server needs `API_KEY` or `BETTER_AUTH_URL` (missing/invalid values exit `1` before listening; malformed numeric tunables only warn). The scrape worker (`npm run scrape`) and `--scrape-only` validate without requiring API credentials. Request-time auth fails closed.
 
 `npm test` is deliberately database-free (every Prisma call is mocked). The separate real-Postgres integration suite (`npm run test:integration`) validates migrations and real SQL paths and runs in CI's `integration` job; to run it locally, point `DATABASE_URL` at a **disposable** database (it truncates tables), apply migrations, then run the suite:
 

@@ -24,7 +24,7 @@ vi.mock('../logger.js', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn() },
 }));
 
-let backfillImages: (deadlineAt: number) => Promise<void>;
+let backfillImages: (deadlineAt: number) => Promise<unknown>;
 let logger: { error: ReturnType<typeof vi.fn> };
 const mocks: {
   count: ReturnType<typeof vi.fn>;
@@ -139,6 +139,26 @@ describe('backfillImages', () => {
     );
   });
 
+  it('never scans soft-archived rows for image enrichment', async () => {
+    mocks.count.mockResolvedValue(0);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ imageUrl: null, archivedAt: null }),
+    });
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ imageUrl: null, archivedAt: null }),
+      }),
+    );
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ archivedAt: null }),
+      }),
+    );
+  });
+
   it('clears an unsafe revalidated image instead of leaving it stored', async () => {
     mocks.count.mockResolvedValue(0);
     mocks.findMany.mockImplementation((args: { where: { imageUrl?: unknown } }) => {
@@ -159,5 +179,40 @@ describe('backfillImages', () => {
       where: { id: 4 },
       data: { imageUrl: null },
     });
+  });
+
+  it('rotates the missing sweep so a stuck row cannot starve older rows', async () => {
+    mocks.count.mockResolvedValue(4);
+    mocks.previous.mockImplementation((key: string) =>
+      Promise.resolve(key === 'image_backfill_cursor' ? { missing: 2, stale: 0 } : null),
+    );
+    mocks.findMany.mockResolvedValue([]);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ imageUrl: null }),
+        orderBy: { id: 'asc' },
+        skip: 2,
+      }),
+    );
+    const { putRuntimeState } = await import('../services/runtime-state.js');
+    expect(putRuntimeState).toHaveBeenCalledWith('image_backfill_cursor', expect.objectContaining({ missing: 2 }));
+  });
+
+  it('excludes already-fingerprinted URLs from the revalidation query', async () => {
+    mocks.count.mockResolvedValue(0);
+    mocks.findMany.mockResolvedValue([]);
+
+    await backfillImages(Date.now() + 60_000);
+
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          NOT: { imageUrl: { contains: 'v=' } },
+        }),
+      }),
+    );
   });
 });

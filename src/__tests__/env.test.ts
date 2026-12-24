@@ -37,23 +37,25 @@ describe('validateRuntimeEnv', () => {
     }
   });
 
-  it('errors when production has neither API_KEY nor CLERK_SECRET_KEY', () => {
-    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined }));
+  it('errors when production has neither API_KEY nor BETTER_AUTH_URL', () => {
+    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined }));
 
-    expect(result.errors).toEqual([expect.stringContaining('API_KEY or CLERK_SECRET_KEY')]);
+    expect(result.errors).toEqual([expect.stringContaining('API_KEY or BETTER_AUTH_URL')]);
     expect(result.warnings).toEqual([]);
   });
 
   it('does not require credentials when requireApiCredentials is false (scrape worker)', () => {
-    const env = validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined });
+    const env = validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined });
 
     const result = validateRuntimeEnv(env, { requireApiCredentials: false });
 
     expect(result.errors).toEqual([]);
   });
 
-  it('accepts a Clerk secret key as the production credential source', () => {
-    const result = validateRuntimeEnv(validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: 'sk_test_clerk' }));
+  it('accepts a Better Auth URL as the production credential source', () => {
+    const result = validateRuntimeEnv(
+      validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: 'https://auth.example.com' }),
+    );
 
     expect(result.errors).toEqual([]);
   });
@@ -126,6 +128,35 @@ describe('validateRuntimeEnv', () => {
     const result = validateRuntimeEnv(validProductionEnv({ NODE_ENV: 'development', CORS_ORIGIN: undefined }));
 
     expect(result).toEqual({ errors: [], warnings: [] });
+  });
+
+  it('warns about invalid scraper pacing and retention tunables', () => {
+    const result = validateRuntimeEnv(
+      validProductionEnv({
+        SCRAPER_REQUEST_DELAY_MS: '-5',
+        SCRAPER_CONCURRENCY: '0.5',
+        API_KEY_USAGE_RETENTION_DAYS: '-1',
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings.some((warning) => warning.includes('SCRAPER_REQUEST_DELAY_MS'))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes('SCRAPER_CONCURRENCY'))).toBe(true);
+    expect(result.warnings.some((warning) => warning.includes('API_KEY_USAGE_RETENTION_DAYS'))).toBe(true);
+  });
+
+  it('warns about a malformed or non-http ALERT_WEBHOOK_URL instead of failing boot', () => {
+    for (const ALERT_WEBHOOK_URL of ['not a url', 'ftp://hooks.example.test/abc']) {
+      const result = validateRuntimeEnv(validProductionEnv({ ALERT_WEBHOOK_URL }));
+
+      expect(result.errors).toEqual([]);
+      expect(result.warnings).toEqual([expect.stringContaining('ALERT_WEBHOOK_URL')]);
+    }
+    expect(validateRuntimeEnv(validProductionEnv({ ALERT_WEBHOOK_URL: 'https://hooks.example.test/abc' }))).toEqual({
+      errors: [],
+      warnings: [],
+    });
   });
 
   it('reports every independent error at once', () => {
@@ -225,7 +256,7 @@ describe('assertRuntimeEnv', () => {
     const exit = vi.fn();
 
     const result = assertRuntimeEnv({
-      env: validProductionEnv({ API_KEY: undefined, CLERK_SECRET_KEY: undefined }),
+      env: validProductionEnv({ API_KEY: undefined, BETTER_AUTH_URL: undefined }),
       logger,
       exit,
       requireApiCredentials: false,

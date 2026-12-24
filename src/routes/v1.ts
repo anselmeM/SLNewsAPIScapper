@@ -19,6 +19,8 @@ const ARTICLE_META_SELECT = {
   description: true,
   source: true,
   category: true,
+  topics: true,
+  teams: true,
   link: true,
   pubDate: true,
 } as const;
@@ -76,6 +78,11 @@ const ARTICLE_META_SELECT = {
  *         explode: true
  *         description: Filter by category (repeat the param or comma-separate, e.g. ?category=politics&category=economy)
  *       - in: query
+ *         name: topic
+ *         schema:
+ *           type: string
+ *         description: Canonical topic filter (e.g. politics, business, sports, health); invalid values return 400
+ *       - in: query
  *         name: from
  *         schema:
  *           type: string
@@ -122,6 +129,11 @@ const ARTICLE_META_SELECT = {
  *                         type: array
  *                         items:
  *                           type: string
+ *                       topics:
+ *                         type: array
+ *                         items:
+ *                           type: string
+ *                         description: Canonical topic slugs derived from publisher tags (e.g. politics, business)
  *                       url:
  *                         type: string
  *                       published_at:
@@ -133,8 +145,9 @@ const ARTICLE_META_SELECT = {
  *                           type: string
  *                         description: |
  *                           Follow ids the story is about (`league:spl`,
- *                           `team:leone-stars`), derived from the headline and
- *                           summary. Empty when no followable subject matched.
+ *                           `team:leone-stars`), persisted at ingest and re-derived
+ *                           from the headline and summary as a fallback. Empty when
+ *                           no followable subject matched.
  *                 meta:
  *                   type: object
  *                   required: [page, page_size, total, has_more, next_cursor]
@@ -168,9 +181,9 @@ const ARTICLE_META_SELECT = {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { category, source, page, page_size, limit, from, to, q, cursor } = req.query;
+    const { category, topic, source, page, page_size, limit, from, to, q, cursor } = req.query;
 
-    const filters = parseListFilters({ q, category, from, to });
+    const filters = parseListFilters({ q, category, topic, from, to });
     if (filters.error) {
       return res.status(400).json({ error: filters.error });
     }
