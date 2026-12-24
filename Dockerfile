@@ -1,11 +1,12 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 
-# `npm ci` runs the `postinstall` hook (`prisma generate`), which reads the
-# schema and prisma.config.ts. They must be copied before the install step.
+# `npm ci` runs the `postinstall` hook (`prisma generate` plus the domutils
+# compat patch), which reads the schema, prisma.config.ts and scripts/.
 COPY package*.json ./
 COPY prisma ./prisma
 COPY prisma.config.ts ./
+COPY scripts ./scripts
 RUN npm ci
 
 COPY . .
