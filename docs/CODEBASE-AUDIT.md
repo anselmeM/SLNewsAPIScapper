@@ -1,4 +1,11 @@
-# Codebase Audit — SLNews Scraper API
+# Codebase Audit - SLNews Scraper API
+
+> **Historical snapshot notice (2026-12-26):** This audit was taken on
+> 2026-10-18 and its inline status notes through 2026-10-21 are preserved as
+> historical evidence. Current cross-repo status, remaining work and owners live
+> in the local control record `../SLNews-App/docs/internal/PROJECT-CONTROL.md`.
+> Since the audit: `/v1/news` and `/v1/public/news` expose preview `image_url`;
+> the app prefers `/v1/news` (legacy `/api/news` fallback) and master is protected.
 
 **Audit date:** 2026-10-18
 **Commit audited:** `edfaeb8` (master, working tree clean)

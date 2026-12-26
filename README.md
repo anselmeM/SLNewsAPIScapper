@@ -5,7 +5,7 @@ Aggregates articles from Sierra Leone outlets — **The Sierra Leone Telegraph**
 Two API surfaces are exposed:
 
 - **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary + preview image URL (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, preview `image_url`, and published date. Anonymous app readers use the public read-only aliases `/v1/public/news` and `/v1/public/videos` (same metadata-only payloads, still under the global rate limiter).
-- **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
+- **`/api/*` — the internal surface.** The legacy routes remain available for the Salone Daily app (customer #1) and internal tooling. `/api/news` returns the full article rows, including `paragraphs`; `/api/news/:id` serves a single story. The app prefers `/v1/news` for feed previews and falls back to `/api/news` only when an older deployment answers that route with `404`; single-story fetches still use `/api/news/:id`. Never expose `/api/*` to paying customers.
 
 ## Stack
 
@@ -82,7 +82,7 @@ Three kinds of credential are accepted:
 In production, narrow the legacy credentials instead of leaving blanket access: e.g. a static key limited to the app's internal path and customers limited to `v1:read`:
 
 ```bash
-STATIC_KEY_SCOPES=internal:read   # the pinned app still reads /api/news full text
+STATIC_KEY_SCOPES=internal:read   # keep internal scope for single-story fetches and legacy fallback
 BETTER_AUTH_SCOPES=v1:read        # signed-in customers can only read the sellable surface
 ```
 
@@ -145,7 +145,7 @@ Cursors are opaque (a base64url-encoded keyset position) — do not parse, const
 GET /v1/news?page_size=50&cursor=<opaque>   # pass meta.next_cursor from a page-mode or cursor-mode response
 ```
 
-The legacy `/api/news` and `/api/videos` routes stay page-based for the pinned Salone Daily app: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
+The legacy `/api/news` and `/api/videos` routes stay page-based for the Salone Daily app's legacy fallback/single-story paths: `limit` above 100 is still clamped silently as before, but `page` is capped at 10,000 and absurd/deep offsets now return `400` instead of a Prisma overflow `500`.
 
 ### Date filters
 
@@ -215,7 +215,7 @@ Every stored date and body records **why** it has the value it does, so bad publ
 - more than **24 hours in the future** → clamped to `now`, flagged `clamped`;
 - more than **10 years old** → clamped to the 10-year floor, flagged `clamped`.
 
-**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes (used by the pinned Salone Daily app) **do** include them, because the app needs every article. (Rows created before this change predate the flag — see Known gaps.)
+**Sellable feeds exclude undated rows.** `/v1/news` and `/v1/videos` filter out rows whose date source is `missing`, so customers never see an item the pipeline knows is undated. The legacy `/api/news` and `/api/videos` routes **do** include them because the app's legacy/single-story paths need every article. (Rows created before this change predate the flag — see Known gaps.)
 
 **Content provenance.** `contentSource` is `page` (body fetched from the article page), `feed` (body came from the feed payload), or `empty` (no body found); legacy rows may be `null` (unknown) or the older `summary` marker. `contentAttempts` and `lastContentAttemptAt` track failed extraction attempts. Sitemap ingestion no longer fabricates a body from the summary — a page with no extractable paragraphs is stored as `paragraphs: []` with `contentSource: 'empty'`, and a non-empty body is never overwritten.
 

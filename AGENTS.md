@@ -7,11 +7,10 @@ non-negotiable; when in doubt, ask.
 ## Golden rules
 
 1. **NEVER push to `master` directly.** Every change lands via a feature branch + PR.
-   The repo is **private on a free GitHub account**, so GitHub branch protection and
-   rulesets are unavailable (the APIs return `403`). The gate that actually runs is
-   local: the Husky `pre-push` hook rejects pushes to `master` and runs the test
-   suite. Bypassing it with `--no-verify` is only allowed in a documented emergency.
-   Do not claim the branch is protected on GitHub — it is process-enforced.
+   `master` is protected with required checks `lint-and-typecheck`, `test`, `audit`
+   (`enforce_admins` is on). The local Husky `pre-push` hook also rejects pushes to
+   `master` and runs the test suite. Bypassing it with `--no-verify` is only
+   allowed in a documented emergency.
 2. **Conventional Commits**, one logical change per commit (atomic), subject ≤ 72
    chars, body explains WHY not what. Types: `feat:` `fix:` `refactor:` `perf:`
    `test:` `docs:` `ci:` `chore:` `security:` `revert:` (enforced by commitlint).
@@ -131,15 +130,19 @@ Standard push flow: `bash "C:\Users\amotc\.agents\skills\git-pushing\scripts\sma
 
 ## Business rules (do not violate)
 
-- The scraper API is a future **sellable data product**; the SLNews app
-  (`C:\Users\amotc\Documents\GitHub\SLNews`) is "customer #1". Keep the two
-  services and their databases separate — never consolidate.
-- **Link + summary model (locked in):** `/v1/news` sells metadata only (id, title,
-  summary, source, category, url, published_at). Full article text stays internal
-  to the app via legacy `/api/news`. The app's client is pinned to `/api/news` —
-  do not switch it to `/v1`.
-- The app repo is outside this workspace's write access: provide patches/commands
-  for changes there; the user applies them.
+- The scraper API is a future **sellable data product**; the Salone Daily app
+  (sibling checkout `..\SLNews-App`) is "customer #1", and `..\SLNews-Web` is the
+  Next.js/Prisma web and mobile-sync host. Keep the services and their databases
+  separate - never consolidate.
+- **Link + summary + preview-image model (locked in):** `/v1/news` sells metadata
+  only (id, title, summary, source, category, url, preview `image_url`,
+  published_at). Full article text stays internal via legacy `/api/news`. The
+  Salone Daily app prefers `/v1/news` and falls back to `/api/news` only when an
+  older deployment answers with `404`; single-story fetches use `/api/news/:id`.
+  Do not expose `/api/*` to paying customers.
+- The app and web repos are sibling checkouts in this workspace; keep each repo's
+  own gates, protected-branch workflow, and write scopes. A change spanning repos
+  needs explicit scope in both.
 
 ## Environment notes
 
