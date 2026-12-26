@@ -11,8 +11,9 @@ const router = Router();
 const VALID_SOURCES = SIERRA_LEONE_SOURCES.map((s) => s.name);
 
 // The sellable contract is metadata + summary only (link + summary model):
-// headline, summary, source, category, pub date, and the link back to the
-// publisher. Full article text (paragraphs) is never exposed to API customers.
+// headline, summary, source, category, pub date, preview image URL, and the
+// link back to the publisher. Full article text (paragraphs) is never exposed
+// to API customers.
 const ARTICLE_META_SELECT = {
   id: true,
   title: true,
@@ -22,6 +23,7 @@ const ARTICLE_META_SELECT = {
   topics: true,
   teams: true,
   link: true,
+  imageUrl: true,
   pubDate: true,
 } as const;
 
@@ -32,10 +34,11 @@ const ARTICLE_META_SELECT = {
  *     summary: List news articles (versioned business contract)
  *     description: |
  *       Link + summary model: returns article metadata only — headline,
- *       summary, source, category, published date and the link back to the
- *       publisher. Full text is never exposed to API customers. Undated items
- *       (no parseable published date) are excluded from this sellable feed;
- *       they remain visible on the internal `/api/news` surface.
+ *       summary, source, category, published date, preview image URL and the
+ *       link back to the publisher. Full text is never exposed to API
+ *       customers. Undated items (no parseable published date) are excluded
+ *       from this sellable feed; they remain visible on the internal
+ *       `/api/news` surface.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -113,7 +116,7 @@ const ARTICLE_META_SELECT = {
  *                   description: Article metadata only — full text is never exposed
  *                   items:
  *                     type: object
- *                     required: [id, title, summary, source, category, url, published_at]
+ *                     required: [id, title, summary, source, category, url, image_url, published_at]
  *                     properties:
  *                       id:
  *                         type: integer
@@ -136,6 +139,10 @@ const ARTICLE_META_SELECT = {
  *                         description: Canonical topic slugs derived from publisher tags (e.g. politics, business)
  *                       url:
  *                         type: string
+ *                       image_url:
+ *                         type: string
+ *                         nullable: true
+ *                         description: Publisher preview image URL validated and fingerprinted at ingest; null when unavailable
  *                       published_at:
  *                         type: string
  *                         format: date-time

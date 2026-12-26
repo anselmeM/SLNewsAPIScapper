@@ -201,6 +201,7 @@ export function toArticleMeta(article: {
   topics?: string[];
   teams?: string[];
   link: string;
+  imageUrl: string | null;
   pubDate: Date;
 }) {
   return {
@@ -211,6 +212,7 @@ export function toArticleMeta(article: {
     category: article.category,
     topics: article.topics ?? [],
     url: article.link,
+    image_url: article.imageUrl,
     published_at: article.pubDate,
     // Prefer the persisted tags; fall back to deriving for rows awaiting backfill.
     teams: article.teams?.length ? article.teams : tagsForText(article.title, article.description),

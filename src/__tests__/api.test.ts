@@ -33,7 +33,7 @@ const mockArticles = [
     author: 'Test Author',
     description: 'A test article description',
     category: ['Politics'],
-    imageUrl: null,
+    imageUrl: 'https://cdn.example.com/article-1.jpg',
     paragraphs: ['First paragraph', 'Second paragraph'],
     pubDate: new Date('2025-01-01'),
     source: 'Politico SL',
@@ -392,6 +392,7 @@ describe('Versioned API v1', () => {
       category: ['Politics'],
       topics: [],
       url: 'https://example.com/article-1',
+      image_url: 'https://cdn.example.com/article-1.jpg',
       published_at: '2025-01-01T00:00:00.000Z',
       // No followable subject in this headline.
       teams: [],
@@ -750,7 +751,7 @@ describe('Versioned API v1', () => {
 });
 
 describe('public read-only content', () => {
-  it('serves the summary-only v1 news payload without authentication', async () => {
+  it('serves the summary + preview image v1 news payload without authentication', async () => {
     const mockFindMany = prisma.article.findMany as ReturnType<typeof vi.fn>;
     mockFindMany.mockResolvedValueOnce(mockArticles);
 
@@ -760,6 +761,7 @@ describe('public read-only content', () => {
     expect(res.body.data).toHaveLength(1);
     expect(res.body.data[0]).not.toHaveProperty('paragraphs');
     expect(res.body.data[0].title).toBe('Test Article');
+    expect(res.body.data[0].image_url).toBe('https://cdn.example.com/article-1.jpg');
   });
 
   it('does not expose public stats or internal routes', async () => {

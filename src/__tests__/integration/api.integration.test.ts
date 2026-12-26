@@ -84,6 +84,7 @@ interface ArticleSeed {
   source: string;
   category?: string[];
   description?: string | null;
+  imageUrl?: string | null;
   paragraphs?: string[];
   pubDateSource?: string;
   contentSource?: string | null;
@@ -98,7 +99,7 @@ async function insertArticle(seed: ArticleSeed): Promise<number> {
       description: seed.description === undefined ? `${seed.title} summary` : seed.description,
       category: seed.category ?? ['Politics'],
       topics: topicsForCategories(seed.category ?? ['Politics']),
-      imageUrl: null,
+      imageUrl: seed.imageUrl ?? null,
       paragraphs: seed.paragraphs ?? ['Integration paragraph one.', 'Integration paragraph two.'],
       pubDate: seed.pubDate,
       source: seed.source,
@@ -173,6 +174,7 @@ async function seedData(): Promise<SeededIds> {
       source: 'Politico SL',
       category: ['Economy'],
       description: 'Workers react to the port works',
+      imageUrl: 'https://cdn.example.com/port-workers.jpg',
     }),
     politics: await insertArticle({
       title: 'Parliament Debates Budget',
@@ -349,6 +351,7 @@ describeIf('real-Postgres API integration', () => {
       category: ['Economy'],
       url: LINKS.portC,
       published_at: '2026-09-01T10:00:00.000Z',
+      image_url: 'https://cdn.example.com/port-workers.jpg',
     });
     // The sellable contract never exposes full text or internal provenance.
     expect(res.body.data[0]).not.toHaveProperty('paragraphs');

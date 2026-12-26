@@ -4,7 +4,7 @@ Aggregates articles from Sierra Leone outlets — **The Sierra Leone Telegraph**
 
 Two API surfaces are exposed:
 
-- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary only (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, and published date. Anonymous app readers use the public read-only aliases `/v1/public/news` and `/v1/public/videos` (same metadata-only payloads, still under the global rate limiter).
+- **`/v1/*` — the sellable product contract.** Versioned, paginated metadata + summary + preview image URL (`{ data, meta }` envelope). Full article text is **never** returned; customers get the headline, summary, source, category, link, preview `image_url`, and published date. Anonymous app readers use the public read-only aliases `/v1/public/news` and `/v1/public/videos` (same metadata-only payloads, still under the global rate limiter).
 - **`/api/*` — the internal surface.** The legacy routes used by the Salone Daily app (customer #1). `/api/news` returns the full article rows, including `paragraphs`. The app's client is pinned to `/api/news` — do not switch it to `/v1`, and do not expose `/api/*` to paying customers.
 
 ## Stack
@@ -54,15 +54,15 @@ Credentials carry scopes: **`v1:read`** for the authenticated sellable `/v1/*` r
 | GET    | `/api/stats/sources` | Bearer · `internal:read` | Persisted per-source ingestion health and backoff state (news feeds and video channels)                                                 |
 | GET    | `/api/health`        | Public                   | **Liveness** — 200 while the process is alive; never queries the database                                                               |
 | GET    | `/api/ready`         | Public                   | **Readiness** — cached database probe; 503 when the database is unreachable                                                             |
-| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary (`page`/`cursor`, `page_size`, `source`, `category`, `topic`, `from`, `to`, `q`)      |
+| GET    | `/v1/news`           | Bearer · `v1:read`       | **Sellable** paginated article metadata + summary + preview `image_url` (`page`/`cursor`, `page_size`, `source`, `category`, `topic`, `from`, `to`, `q`) |
 | GET    | `/v1/videos`         | Bearer · `v1:read`       | **Sellable** paginated video metadata + playback URLs (`page`/`cursor`, `page_size`, `channel`, `category`, `topic`, `from`, `to`, `q`) |
 | GET    | `/v1/stats`          | Bearer · `v1:read`       | Sanitized public metrics: content totals, latest timestamps and freshness                                                               |
-| GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary (same `{ data, meta }` contract as `/v1/news`; rate limiter applies)                        |
+| GET    | `/v1/public/news`    | Public                   | Public read-only article metadata + summary + preview `image_url` (same `{ data, meta }` contract as `/v1/news`; rate limiter applies) |
 | GET    | `/v1/public/videos`  | Public                   | Public read-only video metadata + playback URLs (same contract as `/v1/videos`; rate limiter applies)                                   |
 | GET    | `/docs`              | Public                   | Swagger UI (public; own `DOCS_RATE_LIMIT_MAX` limiter)                                                                                  |
 | GET    | `/v1/docs`           | Public                   | Swagger UI, versioned alias (same docs limiter)                                                                                         |
 
-Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/public/news`, `/v1/public/videos`) need no credentials. The public feeds are summary-only aliases of the `/v1` feeds and stay under the global rate limiter. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
+Public routes (`/`, `/docs`, `/v1/docs`, `/api/health`, `/api/ready`, `/v1/public/news`, `/v1/public/videos`) need no credentials. The public feeds are summary-only (plus preview image URL) aliases of the `/v1` feeds and stay under the global rate limiter. Both probes (`/api/health`, `/api/ready`) are exempt from the rate limiter; the docs UI has its own limiter (see [Rate limiting](#rate-limiting)).
 
 ### API keys and scopes
 
