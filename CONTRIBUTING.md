@@ -4,14 +4,15 @@ Thanks for contributing to the SLNews Scraper API. This repo follows a strict fe
 
 ## How the gate actually works
 
-GitHub **branch protection and rulesets are not available on this repo**: it is private on a free GitHub account, and both APIs return `403` ("Upgrade to GitHub Pro or make this repository public"). Nothing on GitHub blocks a direct push to `master` — the rules are enforced by the process below and by the tooling:
+GitHub **branch protection** is enabled on `master`: changes land through pull requests, the required checks are `lint-and-typecheck`, `test`, and `audit`, and `enforce_admins` is on. Local Husky hooks also run before commit/push, so the feature-branch + PR workflow is enforced both locally and on GitHub:
 
-| Gate                                                       | What it enforces                                                                                          |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Local Husky hooks (`pre-commit`, `commit-msg`, `pre-push`) | Prettier on staged files, Conventional Commits, no direct push to `master`, tests before push             |
-| GitHub Actions CI                                          | `lint-and-typecheck`, `test` (coverage thresholds), `integration`, `build`, `docker` (PRs), `audit` on PR |
-| PR discipline                                              | Every change lands on `master` through a reviewed, squash-merged PR                                       |
-| Render `autoDeployTrigger: checksPass`                     | `master` deploys only after the GitHub checks for that commit pass                                        |
+| Gate                                                                                    | What it enforces                                                                                          |
+| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| GitHub branch protection (`master`)                                                     | Required PR flow and required checks `lint-and-typecheck`, `test`, `audit`; admins cannot bypass           |
+| Local Husky hooks (`pre-commit`, `commit-msg`, `pre-push`)                              | Prettier on staged files, Conventional Commits, no direct push to `master`, tests before push             |
+| GitHub Actions CI                                                                       | `lint-and-typecheck`, `test` (coverage thresholds), `integration`, `build`, `docker` (PRs), `audit` on PR |
+| PR discipline                                                                           | Every change lands on `master` through a reviewed, squash-merged PR                                       |
+| Render `autoDeployTrigger: checksPass`                                                  | `master` deploys only after the GitHub checks for that commit pass                                        |
 
 The feature-branch + PR workflow is therefore mandatory, not optional. Do not push to `master` directly and do not bypass the hooks with `--no-verify` except in a documented emergency.
 
